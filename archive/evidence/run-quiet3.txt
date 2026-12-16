@@ -1,0 +1,3 @@
+BOOT args=quiet
+BEFORE thermal=1 (quiet), smartFan=1 (quiet), powerCharge=1, effective=1 (quiet)
+VERIFIED (no write needed) thermal=1 (quiet), smartFan=1 (quiet), powerCharge=1, effective=1 (quiet)

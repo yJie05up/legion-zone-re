@@ -1,0 +1,1 @@
+Get-CimClass -Namespace root/wmi -ClassName LENOVO_OTHER_METHOD | ForEach-Object { foreach($m in $_.CimClassMethods){ Write-Output ("METHOD "+$m.Name+" return="+$m.ReturnType); foreach($p in $m.Parameters){ Write-Output ("  PARAM "+$p.Name+" type="+$p.CimType+" qualifiers="+($p.Qualifiers.Name -join ",")) } } }

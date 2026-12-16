@@ -1,0 +1,5 @@
+$ErrorActionPreference="SilentlyContinue"
+Write-Output "--- PROCESSES ---"
+Get-Process | Where-Object { $_.ProcessName -match "Legion|Lenovo|Pwmi|LZ|Vantage|Imh|Kbd|Fn|Smart|Eco|Gaming|Agent" } | Sort-Object ProcessName | ForEach-Object { $p=$_; $c=$p.Path; if(-not $c){try{$c=$p.MainModule.FileName}catch{}}; Write-Output ($p.Id.ToString()+" | "+$p.ProcessName+" | "+$c+" | ws="+[math]::Round($p.WorkingSet64/1MB,1)+"MB | "+$p.StartTime) }
+Write-Output "--- SERVICES ---"
+Get-Service | Where-Object { $_.Name -match "Legion|Lenovo|Pwmi|LZ|Imh|Fn|Gaming" -or $_.DisplayName -match "Legion|Lenovo|Pwmi|LZ|Imh|Fn|Gaming" } | Sort-Object Name | ForEach-Object { $w=Get-CimInstance Win32_Service -Filter ("Name='"+$_.Name+"'"); Write-Output ($_.Name+" | "+$_.DisplayName+" | "+$_.Status+" | start="+$w.StartMode+" | path="+$w.PathName+" | pid="+$w.ProcessId) }

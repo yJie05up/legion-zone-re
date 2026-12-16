@@ -1,0 +1,4 @@
+$ErrorActionPreference="Continue"
+Add-Type -AssemblyName System.Management
+try{$mc=New-Object System.Management.ManagementClass("root\wmi","LENOVO_GAMEZONE_DATA",$null); Write-Output ("class="+$mc.Path.ClassName+" methods="+$mc.Methods.Count)}catch{Write-Output ("OPEN ERR "+$_.Exception.ToString().Split("`n")[0]); exit 1}
+foreach($name in @("GetThermalMode","GetSmartFanMode","GetPowerChargeMode","GetSmartFanSetting","GetIntelligentSubMode","IsSupportSmartFan","GetProductInfo","GetVersion","GetBIOSOCMode")){try{$mc2=New-Object System.Management.ManagementClass("root\wmi","LENOVO_GAMEZONE_DATA",$null); $mo=$mc2.GetMethodParameters($name); if($null -eq $mo){Write-Output ($name+" no params obj")}else{$out=$mc2.InvokeMethod($name,$mo,$null); Write-Output ($name+" => "+($out.Properties | ForEach-Object { $_.Name+"="+($_.Value -join ",") }) )}}catch{Write-Output ($name+" ERR "+$_.Exception.InnerException.HResult+" "+$_.Exception.Message.Split("`n")[0])}}

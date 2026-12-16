@@ -1,0 +1,2 @@
+BOOT args=status
+STATUS thermal=1 (quiet), smartFan=1 (quiet), powerCharge=1, effective=1 (quiet)

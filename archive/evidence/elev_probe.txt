@@ -1,0 +1,12 @@
+﻿time=2026-12-16T09:58:45.0750464+08:00
+whoami=laptop-j25kbe5h\yjie
+INSTANCE OK
+  prop Active = True
+  prop InstanceName = ACPI\PNP0C14\GMZN_0
+GetThermalMode => ret=True Data=224
+GetSmartFanMode => ret=True Data=224
+GetPowerChargeMode => ret=True Data=1
+GetSmartFanSetting => ret=True Data=1
+GetIntelligentSubMode => ret=True Data=0
+GetThermalMode with Data arg ERR 无效的参数  HResult=-2146233088
+class invoke ERR 无效的参数  HResult=-2146233088

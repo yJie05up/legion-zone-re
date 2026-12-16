@@ -1,0 +1,5 @@
+BOOT args=performance
+BEFORE thermal=2 (balanced), smartFan=2 (balanced), powerCharge=1, effective=2 (balanced)
+WRITE_INVOKED SetSmartFanMode Data=3 result-object=<absent> (success is decided only by readback)
+READBACK thermal=3 (performance), smartFan=3 (performance), powerCharge=1, effective=3 (performance)
+VERIFIED mode=3 (performance)

@@ -1,0 +1,2 @@
+BOOT args=status
+STATUS thermal=224 (extreme), smartFan=224 (extreme), powerCharge=1, effective=224 (extreme)

@@ -1,0 +1,3 @@
+BOOT args=backup
+SNAPSHOT_SAVED C:\Users\LENOVO\AppData\Local\LegionMode\snapshot.txt
+SNAPSHOT thermal=224 (extreme), smartFan=224 (extreme), powerCharge=1, effective=224 (extreme)

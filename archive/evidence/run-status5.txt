@@ -1,0 +1,9 @@
+BOOT args=status
+ERROR ManagementException: 找不到  | base: ManagementException: 找不到 
+   在 System.Management.ManagementException.ThrowWithExtendedInfo(ManagementStatus errorCode)
+   在 System.Management.PropertyDataCollection.get_Item(String propertyName)
+   在 System.Management.ManagementBaseObject.GetPropertyValue(String propertyName)
+   在 LegionMode.ReadNumber(ManagementObject instance, String method)
+   在 LegionMode.ReadState(ManagementObject instance)
+   在 LegionMode.Status()
+   在 LegionMode.Main(String[] args)

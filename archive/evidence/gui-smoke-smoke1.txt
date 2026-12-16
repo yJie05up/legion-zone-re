@@ -1,0 +1,8 @@
+STARTUP status=运行正常 · 超能模式生效中 | current=超能模式 | raw=ThermalMode 224   SmartFanMode 224   PowerCharge 1 | restore=恢复原始模式 · 超能模式 enabled=True
+SNAPSHOT_ORIGINAL=224
+ACTION click balanced
+AFTER_BALANCED status=已生效 · 均衡模式（双通道读回一致） | current=均衡模式 | raw=ThermalMode 2   SmartFanMode 2   PowerCharge 1 | restore=恢复原始模式 · 超能模式 enabled=True
+ACTION click performance
+AFTER_PERFORMANCE status=已生效 · 野兽模式（双通道读回一致） | current=野兽模式 | raw=ThermalMode 3   SmartFanMode 3   PowerCharge 1 | restore=恢复原始模式 · 超能模式 enabled=True
+ACTION click restore
+AFTER_RESTORE status=已恢复 · 超能模式（双通道读回一致） | current=超能模式 | raw=ThermalMode 224   SmartFanMode 224   PowerCharge 1 | restore=恢复原始模式 · 超能模式 enabled=True

@@ -1,0 +1,3 @@
+Add-Type -AssemblyName System.Management
+$mc=New-Object System.Management.ManagementClass("root\wmi","LENOVO_GAMEZONE_DATA",$null)
+foreach($name in @("GetThermalMode","GetSmartFanMode","GetPowerChargeMode","GetSmartFanSetting","GetIntelligentSubMode","IsSupportSmartFan","GetProductInfo","GetVersion","GetBIOSOCMode")){try{$mc2=New-Object System.Management.ManagementClass("root\wmi","LENOVO_GAMEZONE_DATA",$null); $out=$mc2.InvokeMethod($name,$null,$null); if($null -eq $out){Write-Output ($name+" => null")}else{Write-Output ($name+" => "+($out.Properties | ForEach-Object { $_.Name+"="+($_.Value -join ",") }))}}catch{$e=$_.Exception; while($e.InnerException){$e=$e.InnerException}; Write-Output ($name+" ERR "+$e.HResult+" "+$e.Message.Split("`n")[0])}}

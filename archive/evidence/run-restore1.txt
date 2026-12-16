@@ -1,0 +1,6 @@
+BOOT args=restore
+RESTORING original smartFan=224 (extreme), savedAt=2026-12-16T10:11:06.5328944+08:00
+BEFORE thermal=3 (performance), smartFan=3 (performance), powerCharge=1, effective=3 (performance)
+WRITE_INVOKED SetSmartFanMode Data=224 result-object=<absent> (success is decided only by readback)
+READBACK thermal=224 (extreme), smartFan=224 (extreme), powerCharge=1, effective=224 (extreme)
+VERIFIED mode=224 (extreme)

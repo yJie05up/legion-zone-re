@@ -1,0 +1,1 @@
+Start-Process -FilePath 'F:\vibe-coding\legion-zone-re\read_once.exe' -Verb RunAs

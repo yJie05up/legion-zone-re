@@ -1,0 +1,3 @@
+foreach($c in (Get-CimClass -Namespace root/wmi | Where-Object {$_.CimClassName -like "LENOVO*"})){
+ foreach($m in $c.CimClassMethods){ if($m.Name -match "Thermal|Mode|Power|Performance|Feature|Fan"){ $ps=($m.Parameters | ForEach-Object { ($_.Name+":"+$_.CimType+"["+($_.Qualifiers | Where-Object {$_.Name -eq "ID"} | ForEach-Object {$_.Value})+"]") }) -join ", "; Write-Output ($c.CimClassName+" :: "+$m.Name+" ("+$ps+") -> "+$m.ReturnType) } }
+}

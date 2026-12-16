@@ -1,0 +1,7 @@
+$ErrorActionPreference="Continue"
+Write-Output "--- CIM class invoke ---"
+foreach($name in @("GetThermalMode","GetSmartFanMode","GetPowerChargeMode","GetSupportThermalMode")){try{$r=Invoke-CimMethod -Namespace "root/wmi" -ClassName "LENOVO_GAMEZONE_DATA" -MethodName $name -ErrorAction Stop; Write-Output ($name+" => "+($r.PSObject.Properties | ForEach-Object { $_.Name+"="+$_.Value }))}catch{Write-Output ($name+" ERR "+$_.Exception.HResult+" "+$_.Exception.Message.Split("`n")[0])}}
+Write-Output "--- SWBEM class invoke ---"
+$w=New-Object -ComObject WbemScripting.SWbemLocator; $s=$w.ConnectServer(".", "root\wmi"); $c=$s.Get("LENOVO_GAMEZONE_DATA"); if($null -eq $c){Write-Output "class null"}else{Write-Output ("methods="+$c.Methods_.Count); foreach($m in $c.Methods_){Write-Output ("M "+$m.Name)}
+ foreach($name in @("GetThermalMode","GetSmartFanMode","GetPowerChargeMode","GetSupportThermalMode")){try{$c2=$s.Get("LENOVO_GAMEZONE_DATA"); $out=$c2.InvokeMethod($name,$null,$null); if($out -eq $null){Write-Output ($name+" => null")}else{Write-Output ($name+" => "+($out.PSObject.Properties | ForEach-Object { $_.Name+"="+($_.Value -join ",") }))}}catch{Write-Output ($name+" ERR "+$_.Exception.HResult+" "+$_.Exception.Message.Split("`n")[0])}}
+}

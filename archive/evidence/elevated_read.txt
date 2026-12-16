@@ -1,0 +1,9 @@
+﻿time=2026-12-16T09:58:06.1637176+08:00
+user=LAPTOP-J25KBE5H\YJie elevatedAdmin=True
+class=\\.\root\wmi:LENOVO_GAMEZONE_DATA
+GetThermalMode ERR 无效的方法参数 
+GetSmartFanMode ERR 无效的方法参数 
+GetPowerChargeMode ERR 无效的方法参数 
+GetSmartFanSetting ERR 无效的方法参数 
+GetIntelligentSubMode ERR 无效的方法参数 
+class2=\\.\root\wmi:LENOVO_OTHER_METHOD

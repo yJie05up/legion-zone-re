@@ -1,0 +1,5 @@
+BOOT args=balanced
+BEFORE thermal=1 (quiet), smartFan=1 (quiet), powerCharge=1, effective=1 (quiet)
+WRITE_INVOKED SetSmartFanMode Data=2 result-object=<absent> (success is decided only by readback)
+READBACK thermal=2 (balanced), smartFan=2 (balanced), powerCharge=1, effective=2 (balanced)
+VERIFIED mode=2 (balanced)

@@ -1,0 +1,9 @@
+*.tmp
+*.log
+*.pdb
+LegionModeGuiSmoke.exe
+tools/*.exe
+tools/captures/
+.vs/
+bin/
+obj/

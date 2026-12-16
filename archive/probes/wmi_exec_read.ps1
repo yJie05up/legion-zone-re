@@ -1,0 +1,3 @@
+$ErrorActionPreference="Continue"
+$w=New-Object -ComObject WbemScripting.SWbemLocator; $s=$w.ConnectServer(".", "root\wmi")
+foreach($name in @("GetThermalMode","GetSmartFanMode","GetPowerChargeMode","GetSmartFanSetting","GetIntelligentSubMode","IsSupportSmartFan","GetProductInfo","GetVersion")){try{$c=$s.Get("LENOVO_GAMEZONE_DATA"); $in=$c.Methods_.Item($name).InParameters.SpawnInstance_(); $out=$c.ExecMethod_($name,$in); if($null -eq $out){Write-Output ($name+" => null")}else{Write-Output ($name+" => "+($out.Properties | ForEach-Object { $_.Name+"="+$_.Value }))}}catch{Write-Output ($name+" ERR "+$_.Exception.HResult+" "+$_.Exception.Message.Split("`n")[0])}}

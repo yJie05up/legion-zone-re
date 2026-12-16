@@ -1,0 +1,2 @@
+﻿started pid=5072 hasExited=False
+exit=0

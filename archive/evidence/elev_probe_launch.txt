@@ -1,0 +1,2 @@
+﻿started pid=41768
+exit=0
