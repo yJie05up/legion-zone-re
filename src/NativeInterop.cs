@@ -197,6 +197,11 @@ namespace LegionModeControl
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
 
+        private const int MDT_EFFECTIVE_DPI = 0;
+
+        [DllImport("shcore.dll", PreserveSig = true)]
+        private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
         // Kernel32 P/Invoke (EnergyDrv IOCTL & Power Status)
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern IntPtr CreateFile(
@@ -354,18 +359,35 @@ namespace LegionModeControl
             return false;
         }
 
+        public static uint SafeGetDpiForMonitor(IntPtr hMonitor)
+        {
+            if (hMonitor != IntPtr.Zero)
+            {
+                try
+                {
+                    uint dpiX;
+                    uint dpiY;
+                    if (GetDpiForMonitor(hMonitor, MDT_EFFECTIVE_DPI, out dpiX, out dpiY) == 0 && dpiX >= 72)
+                    {
+                        return dpiX;
+                    }
+                }
+                catch { }
+            }
+            return 96;
+        }
+
         public static uint SafeGetDpiForWindow(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return 96;
             try
             {
                 uint dpi = GetDpiForWindow(hwnd);
-                return dpi >= 72 ? dpi : 96;
+                if (dpi >= 72) return dpi;
             }
-            catch
-            {
-                return 96;
-            }
+            catch { }
+            IntPtr hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            return SafeGetDpiForMonitor(hMon);
         }
 
         public static WorkAreaInfo GetWorkAreaFromCursor()
@@ -376,13 +398,14 @@ namespace LegionModeControl
                 pt = new POINT(0, 0);
             }
             IntPtr hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-            return ReadMonitorWorkArea(hMon, 96);
+            uint dpi = SafeGetDpiForMonitor(hMon);
+            return ReadMonitorWorkArea(hMon, dpi);
         }
 
         public static WorkAreaInfo GetWorkAreaFromWindow(IntPtr hwnd)
         {
             IntPtr hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            uint dpi = SafeGetDpiForWindow(hwnd);
+            uint dpi = hwnd != IntPtr.Zero ? SafeGetDpiForWindow(hwnd) : SafeGetDpiForMonitor(hMon);
             return ReadMonitorWorkArea(hMon, dpi);
         }
 
