@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -59,6 +60,14 @@ namespace LegionModeControl
         public const uint OPEN_EXISTING = 3;
         public const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
         public static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+        // HID / SetupAPI constants (Spectrum RGB 0x048D / 0xFF89:0x07)
+        private const uint DIGCF_PRESENT = 0x00000002;
+        private const uint DIGCF_DEVICEINTERFACE = 0x00000010;
+        private const int HIDP_STATUS_SUCCESS = 0x00110000;
+        private const ushort LENOVO_ITE_VID = 0x048D;
+        private const ushort SPECTRUM_USAGE_PAGE = 0xFF89;
+        private const ushort SPECTRUM_USAGE = 0x0007;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct MARGINS
@@ -232,6 +241,103 @@ namespace LegionModeControl
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+
+        // HID & SetupAPI P/Invoke (Spectrum RGB keyboards only)
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SP_DEVICE_INTERFACE_DATA
+        {
+            public int cbSize;
+            public Guid InterfaceClassGuid;
+            public uint Flags;
+            public IntPtr Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct HIDD_ATTRIBUTES
+        {
+            public int Size;
+            public ushort VendorID;
+            public ushort ProductID;
+            public ushort VersionNumber;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct HIDP_CAPS
+        {
+            public ushort Usage;
+            public ushort UsagePage;
+            public ushort InputReportByteLength;
+            public ushort OutputReportByteLength;
+            public ushort FeatureReportByteLength;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)]
+            public ushort[] Reserved;
+            public ushort NumberLinkCollectionNodes;
+            public ushort NumberInputButtonCaps;
+            public ushort NumberInputValueCaps;
+            public ushort NumberInputDataIndices;
+            public ushort NumberOutputButtonCaps;
+            public ushort NumberOutputValueCaps;
+            public ushort NumberOutputDataIndices;
+            public ushort NumberFeatureButtonCaps;
+            public ushort NumberFeatureValueCaps;
+            public ushort NumberFeatureDataIndices;
+        }
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern void HidD_GetHidGuid(out Guid hidGuid);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool HidD_GetAttributes(IntPtr hidDeviceObject, ref HIDD_ATTRIBUTES attributes);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool HidD_GetPreparsedData(IntPtr hidDeviceObject, out IntPtr preparsedData);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool HidD_FreePreparsedData(IntPtr preparsedData);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern int HidP_GetCaps(IntPtr preparsedData, out HIDP_CAPS capabilities);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool HidD_GetFeature(IntPtr hidDeviceObject, byte[] reportBuffer, int reportBufferLength);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool HidD_SetFeature(IntPtr hidDeviceObject, byte[] reportBuffer, int reportBufferLength);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr SetupDiGetClassDevs(
+            ref Guid classGuid,
+            IntPtr enumerator,
+            IntPtr hwndParent,
+            uint flags);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetupDiEnumDeviceInterfaces(
+            IntPtr deviceInfoSet,
+            IntPtr deviceInfoData,
+            ref Guid interfaceClassGuid,
+            uint memberIndex,
+            ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetupDiGetDeviceInterfaceDetail(
+            IntPtr deviceInfoSet,
+            ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData,
+            IntPtr deviceInterfaceDetailData,
+            uint deviceInterfaceDetailDataSize,
+            out uint requiredSize,
+            IntPtr deviceInfoData);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
 
         public static IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex)
         {
@@ -458,6 +564,263 @@ namespace LegionModeControl
             {
                 CloseHandle(handle);
             }
+        }
+
+        private sealed class HidMatchInfo
+        {
+            public string DevicePath;
+            public ushort VendorId;
+            public ushort ProductId;
+            public ushort UsagePage;
+            public ushort Usage;
+            public ushort FeatureReportLength;
+        }
+
+        private static List<HidMatchInfo> FindHidInterfaces(ushort? vendorIdFilter, ushort? usagePageFilter, ushort? usageFilter)
+        {
+            List<HidMatchInfo> results = new List<HidMatchInfo>();
+            Guid hidGuid;
+            try
+            {
+                HidD_GetHidGuid(out hidGuid);
+            }
+            catch
+            {
+                return results;
+            }
+
+            IntPtr devInfo = SetupDiGetClassDevs(ref hidGuid, IntPtr.Zero, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+            if (devInfo == IntPtr.Zero || devInfo == INVALID_HANDLE_VALUE)
+            {
+                return results;
+            }
+
+            try
+            {
+                SP_DEVICE_INTERFACE_DATA ifData = new SP_DEVICE_INTERFACE_DATA();
+                ifData.cbSize = Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA));
+
+                uint index = 0;
+                while (SetupDiEnumDeviceInterfaces(devInfo, IntPtr.Zero, ref hidGuid, index, ref ifData))
+                {
+                    index++;
+                    uint requiredSize;
+                    SetupDiGetDeviceInterfaceDetail(devInfo, ref ifData, IntPtr.Zero, 0, out requiredSize, IntPtr.Zero);
+                    if (requiredSize < 8 || requiredSize > 4096) continue;
+
+                    IntPtr detailBuf = Marshal.AllocHGlobal((int)requiredSize);
+                    string devicePath = null;
+                    try
+                    {
+                        Marshal.WriteInt32(detailBuf, IntPtr.Size == 8 ? 8 : 6);
+                        uint dummy;
+                        if (SetupDiGetDeviceInterfaceDetail(devInfo, ref ifData, detailBuf, requiredSize, out dummy, IntPtr.Zero))
+                        {
+                            devicePath = Marshal.PtrToStringUni(new IntPtr(detailBuf.ToInt64() + 4));
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(detailBuf);
+                    }
+
+                    if (string.IsNullOrEmpty(devicePath)) continue;
+
+                    // Open with 0 desired access purely to query VID/PID and HID UsagePage/Usage metadata
+                    IntPtr h = CreateFile(
+                        devicePath,
+                        0,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        IntPtr.Zero,
+                        OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL,
+                        IntPtr.Zero);
+
+                    if (h == IntPtr.Zero || h == INVALID_HANDLE_VALUE) continue;
+
+                    try
+                    {
+                        HIDD_ATTRIBUTES attrs = new HIDD_ATTRIBUTES();
+                        attrs.Size = Marshal.SizeOf(typeof(HIDD_ATTRIBUTES));
+                        if (!HidD_GetAttributes(h, ref attrs)) continue;
+
+                        if (vendorIdFilter.HasValue && attrs.VendorID != vendorIdFilter.Value) continue;
+
+                        IntPtr preparsed;
+                        if (!HidD_GetPreparsedData(h, out preparsed)) continue;
+                        try
+                        {
+                            HIDP_CAPS caps;
+                            if (HidP_GetCaps(preparsed, out caps) != HIDP_STATUS_SUCCESS) continue;
+
+                            if (usagePageFilter.HasValue && caps.UsagePage != usagePageFilter.Value) continue;
+                            if (usageFilter.HasValue && caps.Usage != usageFilter.Value) continue;
+
+                            HidMatchInfo info = new HidMatchInfo();
+                            info.DevicePath = devicePath;
+                            info.VendorId = attrs.VendorID;
+                            info.ProductId = attrs.ProductID;
+                            info.UsagePage = caps.UsagePage;
+                            info.Usage = caps.Usage;
+                            info.FeatureReportLength = caps.FeatureReportByteLength;
+                            results.Add(info);
+                        }
+                        finally
+                        {
+                            HidD_FreePreparsedData(preparsed);
+                        }
+                    }
+                    finally
+                    {
+                        CloseHandle(h);
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                SetupDiDestroyDeviceInfoList(devInfo);
+            }
+
+            return results;
+        }
+
+        public static List<string> EnumerateLenovoHidInterfaces()
+        {
+            List<string> lines = new List<string>();
+            List<HidMatchInfo> matches = FindHidInterfaces(LENOVO_ITE_VID, null, null);
+            for (int i = 0; i < matches.Count; i++)
+            {
+                HidMatchInfo m = matches[i];
+                lines.Add(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "VID_{0:X4}&PID_{1:X4} UsagePage=0x{2:X4} Usage=0x{3:X4} FeatureLen={4} Path={5}",
+                    m.VendorId,
+                    m.ProductId,
+                    m.UsagePage,
+                    m.Usage,
+                    m.FeatureReportLength,
+                    m.DevicePath));
+            }
+            return lines;
+        }
+
+        private static IntPtr OpenSpectrumHidHandle(HidMatchInfo match)
+        {
+            if (match == null ||
+                match.VendorId != LENOVO_ITE_VID ||
+                match.UsagePage != SPECTRUM_USAGE_PAGE ||
+                match.Usage != SPECTRUM_USAGE)
+            {
+                return INVALID_HANDLE_VALUE;
+            }
+
+            IntPtr h = CreateFile(
+                match.DevicePath,
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                IntPtr.Zero);
+
+            if (h == IntPtr.Zero || h == INVALID_HANDLE_VALUE)
+            {
+                h = CreateFile(
+                    match.DevicePath,
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    IntPtr.Zero,
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    IntPtr.Zero);
+            }
+            return h;
+        }
+
+        public static bool TryReadSpectrumBrightness(out int level, out string deviceInfo)
+        {
+            level = 0;
+            deviceInfo = null;
+
+            List<HidMatchInfo> matches = FindHidInterfaces(LENOVO_ITE_VID, SPECTRUM_USAGE_PAGE, SPECTRUM_USAGE);
+            if (matches.Count == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < matches.Count; i++)
+            {
+                HidMatchInfo m = matches[i];
+                IntPtr h = OpenSpectrumHidHandle(m);
+                if (h == IntPtr.Zero || h == INVALID_HANDLE_VALUE) continue;
+
+                try
+                {
+                    int bufLen = Math.Max((int)m.FeatureReportLength, 64);
+                    byte[] rsp = new byte[bufLen];
+                    rsp[0] = 0x07;
+                    rsp[1] = 0xCD;
+
+                    if (HidD_GetFeature(h, rsp, rsp.Length) && rsp.Length >= 5 && rsp[4] <= 9)
+                    {
+                        level = rsp[4];
+                        deviceInfo = string.Format(
+                            CultureInfo.InvariantCulture,
+                            "VID_{0:X4}&PID_{1:X4} (0x{2:X4}:0x{3:X4})",
+                            m.VendorId, m.ProductId, m.UsagePage, m.Usage);
+                        return true;
+                    }
+                }
+                catch { }
+                finally
+                {
+                    CloseHandle(h);
+                }
+            }
+
+            return false;
+        }
+
+        public static bool TryWriteSpectrumBrightness(byte level)
+        {
+            if (level > 9) return false;
+
+            List<HidMatchInfo> matches = FindHidInterfaces(LENOVO_ITE_VID, SPECTRUM_USAGE_PAGE, SPECTRUM_USAGE);
+            if (matches.Count == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < matches.Count; i++)
+            {
+                HidMatchInfo m = matches[i];
+                IntPtr h = OpenSpectrumHidHandle(m);
+                if (h == IntPtr.Zero || h == INVALID_HANDLE_VALUE) continue;
+
+                try
+                {
+                    int bufLen = Math.Max((int)m.FeatureReportLength, 64);
+                    byte[] req = new byte[bufLen];
+                    req[0] = 0x07;
+                    req[1] = 0xCE;
+                    req[2] = 0x01;
+                    req[3] = 0x00;
+                    req[4] = level;
+
+                    if (HidD_SetFeature(h, req, req.Length))
+                    {
+                        return true;
+                    }
+                }
+                catch { }
+                finally
+                {
+                    CloseHandle(h);
+                }
+            }
+
+            return false;
         }
 
         /// <summary>

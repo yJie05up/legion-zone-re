@@ -40,9 +40,10 @@
 - **按需轻量遥测胶囊**：**仅在窗口可见且未最小化时**每 2 秒刷新一次（隐藏到托盘后零轮询）。通过 `LENOVO_OTHER_METHOD.GetFeatureValue`（回退 `LENOVO_GAMEZONE_DATA`）读取 CPU/GPU 温度与风扇转速，结合系统 `GetSystemPowerStatus` 读取电量与交流电源状态；无效或不可用传感器显示 `--` / `N/A`，绝不伪造数值。
 - **动态探测硬件快捷开关与系统徽章**：运行时自动探测本机支持的开关，不支持项自动隐藏：
   - **电池养护**（`conservation`）：通过 `\\.\EnergyDrv` IOCTL（`0x831020F8` 读取 / `0x831020FC` 写入）切换并读回校验
-  - **风扇强冷**（`fan_cooling`）、**屏幕超频**（`overdrive`）、**Win 键锁**（`winkey_lock`）、**触控板锁**（`touchpad_lock`）与**键盘背光**（`kb_backlight`，支持 0/1/2 三档）
+  - **风扇强冷**（`fan_cooling`）、**屏幕超频**（`overdrive`）、**Win 键锁**（`winkey_lock`）与**触控板锁**（`touchpad_lock`）
+  - **键盘背光**（`kb_backlight`）三级探测后端：`LENOVO_LIGHTING_DATA` + `LENOVO_LIGHTING_METHOD`（`Get_Lighting_Current_Status` / `Set_Lighting_Current_Status`，`UInt8` 参数）优先，Spectrum USB HID（`0x048D`, `0xFF89:0x0007`）次之，旧版 `LENOVO_GAMEZONE_DATA.GetKeyboardLight` 兜底
   - 只读状态徽章：**G-Sync**（`IsSupportGSync` / `GetGSyncStatus`）与 **显卡模式**（`IsSupportIGPUMode` / `GetIGPUModeStatus`）
-- **零轮询 WMI 硬件事件与玻璃 OSD**：通过 `ManagementEventWatcher` 订阅 `LENOVO_GAMEZONE_SMART_FAN_MODE_EVENT`、`LENOVO_GAMEZONE_THERMAL_MODE_EVENT`、`LENOVO_GAMEZONE_POWER_CHARGE_MODE_EVENT`、`LENOVO_AC_PD_EVENT`（250 ms 防抖），在按下 `Fn+Q` 或切换模式时同步刷新状态并在屏幕底部弹出点击穿透玻璃 OSD 浮窗。
+- **零轮询 WMI 硬件事件与玻璃 OSD**：通过 `ManagementEventWatcher` 订阅 `LENOVO_GAMEZONE_SMART_FAN_MODE_EVENT`、`LENOVO_GAMEZONE_THERMAL_MODE_EVENT`、`LENOVO_GAMEZONE_POWER_CHARGE_MODE_EVENT`、`LENOVO_AC_PD_EVENT` 与 `LENOVO_LIGHTING_EVENT`（250 ms 防抖），支持 `Fn+Space` 背光状态同步，并在按下 `Fn+Q` 或切换性能模式时于屏幕底部弹出点击穿透玻璃 OSD 浮窗。
 - **托盘悬浮窗、全局热键与单实例唤醒**：
   - 系统托盘图标带模式语义色点；支持左键在任务栏上方弹出悬浮窗（可在设置中切换为常规窗口）、右键快捷菜单及关闭最小化到托盘。
   - 全局快捷键 `Ctrl+Alt+1~4`（可在设置中关闭）。
@@ -88,6 +89,7 @@
 | `restore` | — | 写回 `snapshot.txt` 中记录的原始模式（拒绝 `255` 及供电受限档位）并读回验证 |
 | `telemetry` | — | 只读探测 CPU/GPU 温度、风扇转速、电池电量与交流电源状态 |
 | `toggles` | — | 只读探测支持的硬件快捷开关及 G-Sync / 显卡模式徽章 |
+| `kb-diag` | — | 只读输出 `LENOVO_LIGHTING_DATA`、`LENOVO_LIGHTING_METHOD`、旧版 WMI 与 `VID_048D` HID 键盘背光诊断信息 |
 | `--log <path>` | — | 可选参数，将控制台输出同步写入指定 UTF-8 日志文件 |
 
 ### CLI 退出码
@@ -126,21 +128,18 @@ powershell -ExecutionPolicy Bypass -File .\tools\verify-ui.ps1
 
 ### 已验证项
 
-- **v1 管理员实机验证**：已实测管理员 WMI 只读（`224/224/1`）、`SetSmartFanMode` 空返回对象（`result-object=<absent>`）处理、CLI 切换（`quiet=1`、`balanced=2`、`performance=3`、`restore=224` 及幂等免写入）、以及 WinForms `GUI_SMOKE` 全流程（`224 -> 2 -> 3 -> 224`）。
+- **v1 与 v2 管理员实机验证**：
+  - v1 已实测管理员 WMI 只读（`224/224/1`）、`SetSmartFanMode` 空返回对象处理、CLI 切换（`quiet=1`、`balanced=2`、`performance=3`、`restore=224` 及幂等免写入）与 WinForms `GUI_SMOKE` 全流程（`224 -> 2 -> 3 -> 224`）。
+  - v2 实机已验证模式切换、`Fn+Q`/电源事件实时同步与 OSD 浮窗、遥测读数与快捷开关（除初版键盘背光外），并通过管理员 `LegionMode.exe kb-diag` 实机实证本机真实背光接口为 `LENOVO_LIGHTING_METHOD`（`raw=2`，`rawRange=1..3`）。
 - **v2 构建、代码隔离与非管理员安全核验**：
-  - `build.cmd`、`build-smoke.cmd`、`build-preview.cmd` 全部 **0 错误、0 警告** 编译通过。
+  - `build.cmd`、`build-smoke.cmd`、`build-preview.cmd` 全部 **0 错误、0 警告** 编译通过（`LegionMode.exe` 81,920 B，`LegionModeGui.exe` 204,288 B）。
   - 二进制字符串核验确认正式 `LegionModeGui.exe` **完全不包含** `UI_PREVIEW`、`RunPreview`、`ApplyPreviewScenario` 等预览符号，且内嵌 `requireAdministrator` 与 `PerMonitorV2` 清单。
-  - 非管理员运行 `LegionMode.exe status` 稳定返回退出码 **`3`** 并输出明确管理员提示，未触及固件。
+  - 非管理员运行 `LegionMode.exe status` 与 `LegionMode.exe kb-diag` 稳定返回退出码 **`3`** 并输出明确管理员提示，未触及固件。
   - 全部 11 个预览状态/主题组合（`extreme` 深/浅、`balanced` 深/浅、`settings` 深/浅、`error` 深、`mismatch` 深、`busy` 深、`power-gate` 深、`osd` 深）均已渲染并逐张检查像素与布局。
 
-### 待用户在管理员实机环境下确认的项目
+### 待用户在实机环境下最终确认的项目
 
-以下 v2 新增能力已完成编译与源码审核，但因本轮验收严格保持非管理员沙盒且不改动实机固件，需由您在管理员会话下按需实机确认：
-
-- 正式 `LegionModeGui.exe` / `LegionModeGuiSmoke.exe` 实机切换、Win11 Acrylic/Mica 背景及高 DPI（`125%` / `150%` / `200%`）实时显示效果。
-- 实机 `Fn+Q` 与插拔电源触发 `HardwareEventMonitor` 及 `OsdWindow` 玻璃浮窗表现。
-- `LegionMode.exe telemetry` 与 `LegionMode.exe toggles` 在实机上的温度/转速读数、`EnergyDrv` IOCTL 电池养护、风扇强冷、屏幕超频、Win/触控板锁、键盘背光与 G-Sync/显卡模式徽章响应。
-- 全局热键 `Ctrl+Alt+1~4`、托盘悬浮窗停靠位置、插拔电源自动切换规则（默认关闭）以及手动安装/移除免 UAC 计划任务启动器。
+- 使用新编译的 `LegionModeGui.exe` 实机点击验证「键盘背光」（`LENOVO_LIGHTING_METHOD`）切换与 `Fn+Space`（`LENOVO_LIGHTING_EVENT`）事件同步。
 - 物理断开交流电源（`PowerChargeMode == 2`）时的实机门控拦截表现。
 
 ---

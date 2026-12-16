@@ -26,7 +26,7 @@ namespace LegionModeControl
 
         private static int Usage()
         {
-            Say("Usage: LegionMode.exe [status|quiet|balanced|performance|extreme|backup|restore|telemetry|toggles] [--log <path>]");
+            Say("Usage: LegionMode.exe [status|quiet|balanced|performance|extreme|backup|restore|telemetry|toggles|kb-diag] [--log <path>]");
             return 2;
         }
 
@@ -181,12 +181,13 @@ namespace LegionModeControl
                     QuickToggleInfo q = toggles[i];
                     Say(string.Format(
                         CultureInfo.InvariantCulture,
-                        "TOGGLE key={0} label={1} level={2}/{3} state={4}",
+                        "TOGGLE key={0} label={1} level={2}/{3} state={4}{5}",
                         q.Key,
                         q.EnglishLabel,
                         q.Level,
                         q.MaxLevel,
-                        q.IsOn ? "on" : "off"));
+                        q.IsOn ? "on" : "off",
+                        string.IsNullOrEmpty(q.Backend) ? string.Empty : (" backend=" + q.Backend)));
                 }
             }
 
@@ -202,6 +203,12 @@ namespace LegionModeControl
                     b.RawValue,
                     b.IsActive ? "true" : "false"));
             }
+            return 0;
+        }
+
+        private static int RunKbDiag()
+        {
+            Say(LegionHardware.DiagnoseKeyboardBacklight());
             return 0;
         }
 
@@ -249,6 +256,7 @@ namespace LegionModeControl
                 if (cmd == "restore") return RunRestore(client);
                 if (cmd == "telemetry") return RunTelemetry();
                 if (cmd == "toggles") return RunToggles();
+                if (cmd == "kb-diag") return RunKbDiag();
 
                 uint target;
                 if (ModeDescriptor.TryParseKey(cmd, out target))

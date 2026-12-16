@@ -53,7 +53,7 @@ powerCharge=1
 
 | 脚本 | 产物 | 说明与验证结果 |
 | --- | --- | --- |
-| `build.cmd` | `LegionMode.exe`、`LegionModeGui.exe`（186,880 bytes） | x64 `/optimize+ /codepage:65001`，正式 GUI 内嵌 `assets/legion-mode.ico`（27.5 KB）与 `LegionModeGui.manifest`（`requireAdministrator` + `PerMonitorV2`） |
+| `build.cmd` | `LegionMode.exe`（81,920 bytes）、`LegionModeGui.exe`（204,288 bytes） | x64 `/optimize+ /codepage:65001`，正式 GUI 内嵌 `assets/legion-mode.ico`（28,111 bytes）与 `LegionModeGui.manifest`（`requireAdministrator` + `PerMonitorV2`） |
 | `build-smoke.cmd` | `LegionModeGuiSmoke.exe` | 复用同一份源码，启用 `/define:GUI_SMOKE`，保留 `--smoke-log <path>` 自动点击均衡/野兽/恢复验证路径 |
 | `build-preview.cmd` | `tools/LegionModeGuiPreview.exe` | 启用 `/define:UI_PREVIEW`，仅供无管理员界面状态渲染与图标导出 |
 
@@ -61,7 +61,7 @@ powerCharge=1
 
 ### 3.2 非管理员 CLI 安全降级
 
-- 非管理员运行 `LegionMode.exe status`：返回退出码 **`3`**，输出明确提示：`ERROR This tool must run elevated (Administrator) to access Lenovo firmware WMI.`，未触及固件。
+- 非管理员运行 `LegionMode.exe status` 与 `LegionMode.exe kb-diag`：均返回退出码 **`3`**，输出明确提示：`ERROR This tool must run elevated (Administrator) to access Lenovo firmware WMI.`，未触及固件。
 
 ### 3.3 视觉与交互状态预览 QA（`tools/LegionModeGuiPreview.exe`）
 
@@ -86,12 +86,35 @@ QA 复核期间发现并修复的缺陷：
 
 ---
 
-## 4. 待用户在管理员实机环境下确认的项目（未在非管理员沙盒中宣称已测）
+## 4. 管理员实机测试与键盘背光链路实证（2026-12-16 补充）
 
-以下 v2 新增能力已完成源码静态核查与编译通过，但因当前自动化流程严格保持非管理员且不改动实机固件状态，**尚未在真实管理员实机上运行时实测**，需用户按需在管理员会话下确认：
+### 4.1 用户实机验证完成项（对应前文第 1–3 项）
 
-1. **v2 正式 GUI 实机模式切换与冒烟**：以管理员运行 `LegionModeGui.exe` 或 `LegionModeGuiSmoke.exe --smoke-log <path>`，确认实机 WMI 读取、`balanced`/`performance`/`restore` 写入后双通道读回、`WindowChrome` + Win11 Acrylic/Mica 真实窗体表现及多 DPI（125%/150%/200%）下的实时布局。
-2. **零轮询 WMI 硬件事件与 OSD**：实机按 `Fn+Q` 或插拔电源后，`HardwareEventMonitor`（`LENOVO_GAMEZONE_SMART_FAN_MODE_EVENT` 等 4 个 WMI 事件类）是否正常触发刷新与 `OsdWindow` 浮窗。
-3. **实时传感器与快捷开关探测**：`LegionMode.exe telemetry`、`LegionMode.exe toggles` 及 GUI 内 `LENOVO_OTHER_METHOD` / `LENOVO_GAMEZONE_DATA` 温度转速读数、`EnergyDrv` IOCTL 电池养护开关、风扇强冷/屏幕超频/Win键锁/触控板锁/键盘背光及 `G-Sync`/显卡模式徽章在实机上的真实响应。
-4. **全局快捷键、托盘悬浮窗与电源自动化**：`Ctrl+Alt+1~4` 全局热键、系统托盘左键任务栏上方弹出/失焦隐藏、`AutoPowerRuleEnabled`（默认关闭）开启后插拔电源切换行为，以及「设置 → 免 UAC 桌面启动器」手动安装/移除 `LegionModeControl` 计划任务。
-5. **物理断开交流电源门控**：`PowerChargeMode == 2` 时拒绝写入 `3`/`224` 仍延续逻辑验证（含恢复路径），尚未在物理断电低功耗状态下实测。
+用户已在管理员实机环境下完成以下功能实测并反馈通过：
+1. 正式 `LegionModeGui.exe` 性能模式切换、双通道读回与高 DPI/毛玻璃窗口显示正常；
+2. 硬件事件（`Fn+Q` / 插拔电源）实时同步与 OSD 浮窗正常；
+3. `telemetry` 传感器读数与其余快捷开关（电池养护、风扇强冷、屏幕超频、Win键锁等）正常，仅初版「键盘背光」点击提示「写入后读回不一致」。
+
+### 4.2 键盘背光根因实机诊断证据（`LegionMode.exe kb-diag`）
+
+用户在管理员终端实测只读诊断输出（`VID_048D&PID_C982`）：
+
+```text
+[1] LENOVO_LIGHTING_DATA:
+  row[0]: Active=True, Brightness_Level=3, Control_Interface=1, Default_Brightness_Level=1, Default_State=0, InstanceName=ACPI\PNP0C14\GMZN_0, Lighting_Id=0, Lighting_Type=0, State_Type_Num=0
+  row[1]: Active=True, Brightness_Level=0, Control_Interface=1, Default_Brightness_Level=0, Default_State=1, InstanceName=ACPI\PNP0C14\GMZN_1, Lighting_Id=4, Lighting_Type=1, State_Type_Num=4
+[2] LENOVO_LIGHTING_METHOD.Get_Lighting_Current_Status(0):
+  Current_State_Type=0, Current_Brightness_Level=2
+[3] LENOVO_GAMEZONE_DATA Legacy:
+  IsSupportLightingFeature=240, GetKeyboardLight=0
+[5] Active Backend: LENOVO_LIGHTING_METHOD (level=1/2, raw=2, rawRange=1..3)
+```
+
+根因与修复：
+- 本机键盘背光实际由 `LENOVO_LIGHTING_DATA` + `LENOVO_LIGHTING_METHOD`（`Get_Lighting_Current_Status` / `Set_Lighting_Current_Status`，`UInt8` 参数，`rawRange=1..3`）控制，旧版 `LENOVO_GAMEZONE_DATA.SetKeyboardLight` / `GetKeyboardLight` 返回陈旧 `0` 且不生效。
+- 已重构 `QuickToggleService` 为三级后端：`LENOVO_LIGHTING_METHOD`（优先）→ Spectrum USB HID（`0x048D`, `0xFF89:0x07`）→ 旧版 `LENOVO_GAMEZONE_DATA`（仅兜底），并订阅 `LENOVO_LIGHTING_EVENT` 实现 `Fn+Space` 状态同步；同时修正 `Control_Interface` 字段解析与成功点击后状态栏绿色回执更新。
+
+### 4.3 仍待用户在实机环境下最终确认的项目
+
+1. 重新打开新版 `LegionModeGui.exe`（204,288 bytes），点击「键盘背光」在关闭/低亮/高亮间切换并按 `Fn+Space` 验证事件同步与读回一致。
+2. 物理断开交流电源（`PowerChargeMode == 2`）时的实机门控拦截表现仍未在电池断电状态下实测。

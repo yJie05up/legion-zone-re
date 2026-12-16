@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Management;
+using System.Text;
 using System.Threading;
 
 namespace LegionModeControl
@@ -25,7 +26,8 @@ namespace LegionModeControl
             "LENOVO_GAMEZONE_SMART_FAN_MODE_EVENT",
             "LENOVO_GAMEZONE_THERMAL_MODE_EVENT",
             "LENOVO_GAMEZONE_POWER_CHARGE_MODE_EVENT",
-            "LENOVO_AC_PD_EVENT"
+            "LENOVO_AC_PD_EVENT",
+            "LENOVO_LIGHTING_EVENT"
         };
 
         private readonly List<ManagementEventWatcher> watchers = new List<ManagementEventWatcher>();
@@ -183,6 +185,7 @@ namespace LegionModeControl
         public int Level { get; set; }
         public int MaxLevel { get; set; }
         public string StateText { get; set; }
+        public string Backend { get; set; }
     }
 
     public sealed class SystemBadgeInfo
@@ -266,18 +269,49 @@ namespace LegionModeControl
                 GetMethod = "GetTPStatus",
                 SetMethod = "SetTPStatus",
                 MaxLevel = 1
-            },
-            new WmiToggleDef
-            {
-                Key = "kb_backlight",
-                Label = "键盘背光",
-                EnglishLabel = "Keyboard Backlight",
-                SupportMethod = "IsSupportLightingFeature",
-                GetMethod = "GetKeyboardLight",
-                SetMethod = "SetKeyboardLight",
-                MaxLevel = 2
             }
         };
+
+        private const string LightingDataClass = "LENOVO_LIGHTING_DATA";
+        private const string LightingMethodClass = "LENOVO_LIGHTING_METHOD";
+        private const int LightingReadbackAttempts = 10;
+        private const int LightingReadbackDelayMs = 120;
+        private static bool? cachedLightingZeroBased;
+
+        private sealed class LightingDataRow
+        {
+            public bool HasId;
+            public int LightingId;
+            public bool HasType;
+            public int LightingType;
+            public bool HasInterface;
+            public int LightingInterface;
+            public bool HasBrightnessLevel;
+            public int BrightnessLevel;
+            public string RawSummary;
+        }
+
+        private enum BacklightBackendKind
+        {
+            None = 0,
+            LenovoLightingMethod = 1,
+            SpectrumHid = 2,
+            LegacyGameZone = 3
+        }
+
+        private sealed class BacklightProbeState
+        {
+            public BacklightBackendKind Kind;
+            public int UiLevel;
+            public int UiMaxLevel;
+            public int MinRaw;
+            public int MaxRaw;
+            public int RawBrightness;
+            public int RawStateType;
+            public LightingDataRow LightingData;
+            public string BackendName;
+            public string HidDeviceInfo;
+        }
 
         public List<QuickToggleInfo> ProbeQuickToggles()
         {
@@ -296,10 +330,11 @@ namespace LegionModeControl
                 c.MaxLevel = 1;
                 c.IsOn = conservationOn;
                 c.StateText = conservationOn ? "开启" : "关闭";
+                c.Backend = "EnergyDrv";
                 list.Add(c);
             }
 
-            // 2. WMI LENOVO_GAMEZONE_DATA toggles
+            // 2. WMI LENOVO_GAMEZONE_DATA toggles (non-backlight)
             try
             {
                 LegionWmiClient.WithWmiInstance(LegionWmiClient.GameZoneClass, delegate(ManagementObject mo)
@@ -331,7 +366,8 @@ namespace LegionModeControl
                         info.Level = level;
                         info.MaxLevel = def.MaxLevel;
                         info.IsOn = level > 0;
-                        info.StateText = FormatToggleStateText(def.Key, level);
+                        info.StateText = FormatToggleStateText(def.Key, level, def.MaxLevel);
+                        info.Backend = LegionWmiClient.GameZoneClass;
                         list.Add(info);
                     }
                     return true;
@@ -340,6 +376,23 @@ namespace LegionModeControl
             catch
             {
                 // Non-elevated or unavailable WMI: gracefully hide WMI toggles
+            }
+
+            // 3. 3-tier Keyboard Backlight probe
+            BacklightProbeState kb = ProbeKeyboardBacklight();
+            if (kb.Kind != BacklightBackendKind.None)
+            {
+                QuickToggleInfo kbInfo = new QuickToggleInfo();
+                kbInfo.Key = "kb_backlight";
+                kbInfo.Label = "键盘背光";
+                kbInfo.EnglishLabel = "Keyboard Backlight";
+                kbInfo.IsSupported = true;
+                kbInfo.Level = kb.UiLevel;
+                kbInfo.MaxLevel = kb.UiMaxLevel;
+                kbInfo.IsOn = kb.UiLevel > 0;
+                kbInfo.StateText = FormatToggleStateText("kb_backlight", kb.UiLevel, kb.UiMaxLevel);
+                kbInfo.Backend = kb.BackendName;
+                list.Add(kbInfo);
             }
 
             return list;
@@ -411,6 +464,11 @@ namespace LegionModeControl
                 return SetConservationMode(targetOn);
             }
 
+            if (string.Equals(key, "kb_backlight", StringComparison.OrdinalIgnoreCase))
+            {
+                return SetKeyboardBacklight(nextValue);
+            }
+
             WmiToggleDef def = FindDef(key);
             if (def == null)
             {
@@ -455,7 +513,7 @@ namespace LegionModeControl
                     res.Success = verified;
                     if (verified)
                     {
-                        res.Message = def.Label + " · " + FormatToggleStateText(def.Key, clamped);
+                        res.Message = def.Label + " · " + FormatToggleStateText(def.Key, clamped, def.MaxLevel);
                     }
                     else
                     {
@@ -563,15 +621,691 @@ namespace LegionModeControl
             return null;
         }
 
-        private static string FormatToggleStateText(string key, int level)
+        private static string FormatToggleStateText(string key, int level, int maxLevel)
         {
             if (string.Equals(key, "kb_backlight", StringComparison.OrdinalIgnoreCase))
             {
                 if (level <= 0) return "关闭";
-                if (level == 1) return "低亮";
-                return "高亮";
+                if (maxLevel <= 1) return "开启";
+                if (maxLevel == 2) return level == 1 ? "低亮" : "高亮";
+                if (level >= maxLevel) return "高亮";
+                return string.Format(CultureInfo.InvariantCulture, "等级 {0}", level);
             }
             return level > 0 ? "开启" : "关闭";
+        }
+
+        private static List<LightingDataRow> ReadLightingDataRows(out string queryError)
+        {
+            List<LightingDataRow> rows = new List<LightingDataRow>();
+            queryError = null;
+            try
+            {
+                ManagementScope scope = LegionWmiClient.ConnectWmiScope();
+                using (ManagementClass mc = new ManagementClass(scope, new ManagementPath(LightingDataClass), null))
+                {
+                    mc.Get();
+                    using (ManagementObjectCollection col = mc.GetInstances())
+                    {
+                        List<ManagementObject> items = new List<ManagementObject>();
+                        try
+                        {
+                            foreach (ManagementObject item in col)
+                            {
+                                items.Add(item);
+                            }
+                            for (int i = 0; i < items.Count; i++)
+                            {
+                                ManagementObject mo = items[i];
+                                LightingDataRow row = new LightingDataRow();
+                                StringBuilder raw = new StringBuilder();
+                                foreach (PropertyData p in mo.Properties)
+                                {
+                                    if (raw.Length > 0) raw.Append(", ");
+                                    raw.Append(p.Name).Append('=').Append(p.Value == null ? "<null>" : Convert.ToString(p.Value, CultureInfo.InvariantCulture));
+
+                                    int intVal;
+                                    if (!TryConvertToInt(p.Value, out intVal)) continue;
+
+                                    if (string.Equals(p.Name, "Lighting_Id", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        row.HasId = true;
+                                        row.LightingId = intVal;
+                                    }
+                                    else if (string.Equals(p.Name, "Lighting_Type", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        row.HasType = true;
+                                        row.LightingType = intVal;
+                                    }
+                                    else if (string.Equals(p.Name, "Control_Interface", StringComparison.OrdinalIgnoreCase) ||
+                                             string.Equals(p.Name, "Lighting_Interface", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        row.HasInterface = true;
+                                        row.LightingInterface = intVal;
+                                    }
+                                    else if (string.Equals(p.Name, "Brightness_Level", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        row.HasBrightnessLevel = true;
+                                        row.BrightnessLevel = intVal;
+                                    }
+                                }
+                                row.RawSummary = raw.ToString();
+                                rows.Add(row);
+                            }
+                        }
+                        finally
+                        {
+                            for (int i = 0; i < items.Count; i++)
+                            {
+                                if (items[i] != null) items[i].Dispose();
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                queryError = LegionWmiClient.UnwrapError(ex);
+            }
+            return rows;
+        }
+
+        private static LightingDataRow FindPrimaryLightingDataRow(List<LightingDataRow> rows)
+        {
+            if (rows == null || rows.Count == 0) return null;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (rows[i].HasId && rows[i].LightingId == 0) return rows[i];
+            }
+            return rows[0];
+        }
+
+        private static bool TryConvertToInt(object value, out int result)
+        {
+            result = 0;
+            if (value == null) return false;
+            try
+            {
+                result = Convert.ToInt32(value, CultureInfo.InvariantCulture);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string FindParamName(ManagementBaseObject input, string preferred)
+        {
+            string first = null;
+            foreach (PropertyData p in input.Properties)
+            {
+                if (first == null) first = p.Name;
+                if (string.Equals(p.Name, preferred, StringComparison.OrdinalIgnoreCase))
+                {
+                    return p.Name;
+                }
+            }
+            return first ?? preferred;
+        }
+
+        private static bool TryGetLightingCurrentStatus(byte lightingId, out byte stateType, out byte brightness, out string error)
+        {
+            stateType = 0;
+            brightness = 0;
+            error = null;
+            try
+            {
+                byte stOut = 0;
+                byte brOut = 0;
+                bool ok = LegionWmiClient.WithWmiInstance(LightingMethodClass, delegate(ManagementObject mo)
+                {
+                    using (ManagementBaseObject input = mo.GetMethodParameters("Get_Lighting_Current_Status"))
+                    {
+                        if (input == null) return false;
+                        input[FindParamName(input, "Lighting_ID")] = lightingId;
+                        using (ManagementBaseObject result = mo.InvokeMethod("Get_Lighting_Current_Status", input, null))
+                        {
+                            if (result == null) return false;
+                            object ret = null;
+                            object stObj = null;
+                            object brObj = null;
+                            foreach (PropertyData p in result.Properties)
+                            {
+                                if (string.Equals(p.Name, "ReturnValue", StringComparison.OrdinalIgnoreCase)) ret = p.Value;
+                                else if (string.Equals(p.Name, "Current_State_Type", StringComparison.OrdinalIgnoreCase)) stObj = p.Value;
+                                else if (string.Equals(p.Name, "Current_Brightness_Level", StringComparison.OrdinalIgnoreCase)) brObj = p.Value;
+                            }
+                            if (ret is bool && !((bool)ret)) return false;
+                            if (brObj == null) return false;
+                            brOut = Convert.ToByte(brObj, CultureInfo.InvariantCulture);
+                            stOut = stObj != null ? Convert.ToByte(stObj, CultureInfo.InvariantCulture) : (byte)0;
+                            return true;
+                        }
+                    }
+                });
+                stateType = stOut;
+                brightness = brOut;
+                if (!ok) error = "Get_Lighting_Current_Status returned empty or false.";
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                error = LegionWmiClient.UnwrapError(ex);
+                return false;
+            }
+        }
+
+        private static string InvokeSetLightingCurrentStatus(byte lightingId, byte stateType, byte brightness)
+        {
+            return LegionWmiClient.WithWmiInstance(LightingMethodClass, delegate(ManagementObject mo)
+            {
+                using (ManagementBaseObject input = mo.GetMethodParameters("Set_Lighting_Current_Status"))
+                {
+                    if (input == null)
+                    {
+                        throw new InvalidOperationException("Set_Lighting_Current_Status input parameters unavailable.");
+                    }
+                    input[FindParamName(input, "Lighting_ID")] = lightingId;
+                    input[FindParamName(input, "Current_State_Type")] = stateType;
+                    input[FindParamName(input, "Current_Brightness_Level")] = brightness;
+
+                    using (ManagementBaseObject result = mo.InvokeMethod("Set_Lighting_Current_Status", input, null))
+                    {
+                        if (result == null) return "result-object=<absent>";
+                        object ret = null;
+                        foreach (PropertyData p in result.Properties)
+                        {
+                            if (string.Equals(p.Name, "ReturnValue", StringComparison.OrdinalIgnoreCase))
+                            {
+                                ret = p.Value;
+                                break;
+                            }
+                        }
+                        return "ReturnValue=" + (ret == null ? "<absent>" : ret.ToString());
+                    }
+                }
+            });
+        }
+
+        private static void ComputeLightingRange(int dataBrightnessLevel, int rawBrightness, out int minRaw, out int maxRaw)
+        {
+            bool useZeroBased;
+            if (cachedLightingZeroBased.HasValue)
+            {
+                useZeroBased = cachedLightingZeroBased.Value;
+            }
+            else if (rawBrightness == 0)
+            {
+                cachedLightingZeroBased = true;
+                useZeroBased = true;
+            }
+            else
+            {
+                useZeroBased = false;
+            }
+
+            if (useZeroBased)
+            {
+                minRaw = 0;
+                maxRaw = dataBrightnessLevel >= 3
+                    ? (dataBrightnessLevel - 1)
+                    : (dataBrightnessLevel >= 1 ? dataBrightnessLevel : 2);
+            }
+            else
+            {
+                minRaw = 1;
+                maxRaw = Math.Max(2, dataBrightnessLevel);
+            }
+
+            if (rawBrightness > maxRaw)
+            {
+                maxRaw = rawBrightness;
+            }
+        }
+
+        private static int MapHidToUiLevel(int hidLevel)
+        {
+            if (hidLevel <= 0) return 0;
+            if (hidLevel <= 5) return 1;
+            return 2;
+        }
+
+        private static byte MapUiToHidLevel(int uiLevel)
+        {
+            if (uiLevel <= 0) return 0;
+            if (uiLevel == 1) return 5;
+            return 9;
+        }
+
+        private static BacklightProbeState ProbeKeyboardBacklight()
+        {
+            BacklightProbeState state = new BacklightProbeState();
+            state.Kind = BacklightBackendKind.None;
+
+            string dataErr;
+            List<LightingDataRow> rows = ReadLightingDataRows(out dataErr);
+            LightingDataRow primaryData = FindPrimaryLightingDataRow(rows);
+            state.LightingData = primaryData;
+
+            bool preferSpectrumHid = primaryData != null && primaryData.HasType && ((primaryData.LightingType & 1) != 0);
+
+            // Priority 2 override if Lighting_Type bit 0 == 1 and Spectrum HID exists
+            if (preferSpectrumHid)
+            {
+                int hidLevel;
+                string hidDev;
+                if (NativeInterop.TryReadSpectrumBrightness(out hidLevel, out hidDev))
+                {
+                    state.Kind = BacklightBackendKind.SpectrumHid;
+                    state.BackendName = "Spectrum HID";
+                    state.HidDeviceInfo = hidDev;
+                    state.RawBrightness = hidLevel;
+                    state.MinRaw = 0;
+                    state.MaxRaw = 9;
+                    state.UiMaxLevel = 2;
+                    state.UiLevel = MapHidToUiLevel(hidLevel);
+                    return state;
+                }
+            }
+
+            // Priority 1: LENOVO_LIGHTING_DATA + LENOVO_LIGHTING_METHOD
+            byte ecStateType;
+            byte ecBrightness;
+            string ecErr;
+            if (TryGetLightingCurrentStatus(0, out ecStateType, out ecBrightness, out ecErr))
+            {
+                int dataMax = (primaryData != null && primaryData.HasBrightnessLevel) ? primaryData.BrightnessLevel : 0;
+                int minRaw;
+                int maxRaw;
+                ComputeLightingRange(dataMax, ecBrightness, out minRaw, out maxRaw);
+
+                int uiMax = Math.Max(1, maxRaw - minRaw);
+                int uiLevel = Math.Max(0, Math.Min(uiMax, (int)ecBrightness - minRaw));
+
+                state.Kind = BacklightBackendKind.LenovoLightingMethod;
+                state.BackendName = LightingMethodClass;
+                state.RawStateType = ecStateType;
+                state.RawBrightness = ecBrightness;
+                state.MinRaw = minRaw;
+                state.MaxRaw = maxRaw;
+                state.UiMaxLevel = uiMax;
+                state.UiLevel = uiLevel;
+                return state;
+            }
+
+            // Priority 2: USB HID Spectrum RGB (0x048D, 0xFF89:0x07)
+            {
+                int hidLevel;
+                string hidDev;
+                if (NativeInterop.TryReadSpectrumBrightness(out hidLevel, out hidDev))
+                {
+                    state.Kind = BacklightBackendKind.SpectrumHid;
+                    state.BackendName = "Spectrum HID";
+                    state.HidDeviceInfo = hidDev;
+                    state.RawBrightness = hidLevel;
+                    state.MinRaw = 0;
+                    state.MaxRaw = 9;
+                    state.UiMaxLevel = 2;
+                    state.UiLevel = MapHidToUiLevel(hidLevel);
+                    return state;
+                }
+            }
+
+            // Priority 3: Legacy LENOVO_GAMEZONE_DATA.GetKeyboardLight / SetKeyboardLight
+            try
+            {
+                bool foundLegacy = LegionWmiClient.WithWmiInstance(LegionWmiClient.GameZoneClass, delegate(ManagementObject mo)
+                {
+                    uint support;
+                    uint levelVal;
+                    if (LegionWmiClient.TryInvokeReadUInt(mo, "IsSupportLightingFeature", out support) &&
+                        support > 0 &&
+                        LegionWmiClient.TryInvokeReadUInt(mo, "GetKeyboardLight", out levelVal))
+                    {
+                        int lvl = (int)levelVal;
+                        if (lvl < 0) lvl = 0;
+                        if (lvl > 2) lvl = 2;
+                        state.Kind = BacklightBackendKind.LegacyGameZone;
+                        state.BackendName = LegionWmiClient.GameZoneClass;
+                        state.RawBrightness = (int)levelVal;
+                        state.MinRaw = 0;
+                        state.MaxRaw = 2;
+                        state.UiMaxLevel = 2;
+                        state.UiLevel = lvl;
+                        return true;
+                    }
+                    return false;
+                });
+                if (foundLegacy) return state;
+            }
+            catch { }
+
+            return state;
+        }
+
+        private static ToggleResult SetKeyboardBacklight(int nextValue)
+        {
+            ToggleResult res = new ToggleResult();
+            res.Key = "kb_backlight";
+
+            BacklightProbeState probe = ProbeKeyboardBacklight();
+            if (probe.Kind == BacklightBackendKind.None)
+            {
+                res.Success = false;
+                res.Message = "键盘背光在当前设备上不受支持";
+                res.RawError = "No lighting backend (LENOVO_LIGHTING_METHOD / Spectrum HID / LEGACY) available.";
+                return res;
+            }
+
+            int clamped = nextValue;
+            if (clamped < 0) clamped = 0;
+            if (clamped > probe.UiMaxLevel) clamped = probe.UiMaxLevel;
+
+            if (probe.Kind == BacklightBackendKind.LenovoLightingMethod)
+            {
+                return SetLightingMethodBacklight(probe, clamped);
+            }
+            if (probe.Kind == BacklightBackendKind.SpectrumHid)
+            {
+                return SetSpectrumHidBacklight(clamped);
+            }
+            return SetLegacyGameZoneBacklight(clamped);
+        }
+
+        private static ToggleResult SetLightingMethodBacklight(BacklightProbeState probe, int clampedUi)
+        {
+            ToggleResult res = new ToggleResult();
+            res.Key = "kb_backlight";
+
+            byte targetRaw = (byte)(probe.MinRaw + clampedUi);
+            try
+            {
+                InvokeSetLightingCurrentStatus(0, 0, targetRaw);
+
+                byte rbState = 0;
+                byte rbBright = (byte)probe.RawBrightness;
+                bool verified = false;
+                string rbErr = null;
+
+                for (int i = 0; i < LightingReadbackAttempts; i++)
+                {
+                    Thread.Sleep(LightingReadbackDelayMs);
+                    if (TryGetLightingCurrentStatus(0, out rbState, out rbBright, out rbErr) && rbBright == targetRaw)
+                    {
+                        verified = true;
+                        break;
+                    }
+                }
+
+                if (verified)
+                {
+                    if (probe.MinRaw == 1 && targetRaw >= 3)
+                    {
+                        cachedLightingZeroBased = false;
+                    }
+                    res.Success = true;
+                    res.NewLevel = clampedUi;
+                    res.Message = "键盘背光 · " + FormatToggleStateText("kb_backlight", clampedUi, probe.UiMaxLevel);
+                    return res;
+                }
+
+                // Auto-probe 0-based fallback if initial raw was non-zero on a 0-based controller (e.g. 0..2)
+                if (probe.MinRaw == 1 && !cachedLightingZeroBased.HasValue)
+                {
+                    int dataMax = (probe.LightingData != null && probe.LightingData.HasBrightnessLevel) ? probe.LightingData.BrightnessLevel : 0;
+                    int zeroMaxRaw = dataMax >= 3 ? (dataMax - 1) : (dataMax >= 1 ? dataMax : 2);
+                    int zeroUi = Math.Max(0, Math.Min(zeroMaxRaw, clampedUi));
+                    byte zeroTarget = (byte)zeroUi;
+
+                    InvokeSetLightingCurrentStatus(0, 0, zeroTarget);
+                    bool zeroVerified = false;
+                    for (int i = 0; i < LightingReadbackAttempts; i++)
+                    {
+                        Thread.Sleep(LightingReadbackDelayMs);
+                        if (TryGetLightingCurrentStatus(0, out rbState, out rbBright, out rbErr) && rbBright == zeroTarget)
+                        {
+                            zeroVerified = true;
+                            break;
+                        }
+                    }
+
+                    if (zeroVerified)
+                    {
+                        cachedLightingZeroBased = true;
+                        res.Success = true;
+                        res.NewLevel = zeroUi;
+                        res.Message = "键盘背光 · " + FormatToggleStateText("kb_backlight", zeroUi, zeroMaxRaw);
+                        return res;
+                    }
+                    targetRaw = zeroTarget;
+                }
+
+                res.Success = false;
+                res.NewLevel = Math.Max(0, (int)rbBright - probe.MinRaw);
+                res.Message = "键盘背光写入后读回不一致";
+                res.RawError = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "LENOVO_LIGHTING_METHOD(id=0): wrote state=0, bright={0}; readback state={1}, bright={2}; data: type={3}, iface={4}, max={5}{6}",
+                    targetRaw,
+                    rbState,
+                    rbBright,
+                    (probe.LightingData != null && probe.LightingData.HasType) ? probe.LightingData.LightingType.ToString(CultureInfo.InvariantCulture) : "N/A",
+                    (probe.LightingData != null && probe.LightingData.HasInterface) ? probe.LightingData.LightingInterface.ToString(CultureInfo.InvariantCulture) : "N/A",
+                    (probe.LightingData != null && probe.LightingData.HasBrightnessLevel) ? probe.LightingData.BrightnessLevel.ToString(CultureInfo.InvariantCulture) : "N/A",
+                    string.IsNullOrEmpty(rbErr) ? string.Empty : ("; err=" + rbErr));
+                return res;
+            }
+            catch (Exception ex)
+            {
+                res.Success = false;
+                res.RawError = LegionWmiClient.UnwrapError(ex);
+                res.Message = "键盘背光切换失败 · " + res.RawError;
+                return res;
+            }
+        }
+
+        private static ToggleResult SetSpectrumHidBacklight(int clampedUi)
+        {
+            ToggleResult res = new ToggleResult();
+            res.Key = "kb_backlight";
+
+            byte targetHid = MapUiToHidLevel(clampedUi);
+            try
+            {
+                if (!NativeInterop.TryWriteSpectrumBrightness(targetHid))
+                {
+                    res.Success = false;
+                    res.Message = "键盘背光 HID 写入失败";
+                    res.RawError = "TryWriteSpectrumBrightness returned false for VID_048D 0xFF89:0x07.";
+                    return res;
+                }
+
+                int rbHid = 0;
+                string devInfo = null;
+                bool verified = false;
+                for (int i = 0; i < 8; i++)
+                {
+                    Thread.Sleep(ReadbackDelayMs);
+                    if (NativeInterop.TryReadSpectrumBrightness(out rbHid, out devInfo) && rbHid == targetHid)
+                    {
+                        verified = true;
+                        break;
+                    }
+                }
+
+                res.Success = verified;
+                res.NewLevel = MapHidToUiLevel(rbHid);
+                res.Message = verified
+                    ? ("键盘背光 · " + FormatToggleStateText("kb_backlight", clampedUi, 2))
+                    : "键盘背光写入后读回不一致";
+                if (!verified)
+                {
+                    res.RawError = string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Spectrum HID (0xFF89:0x07): wrote={0}, readback={1}, dev={2}",
+                        targetHid, rbHid, devInfo ?? "N/A");
+                }
+                return res;
+            }
+            catch (Exception ex)
+            {
+                res.Success = false;
+                res.RawError = LegionWmiClient.UnwrapError(ex);
+                res.Message = "键盘背光切换失败 · " + res.RawError;
+                return res;
+            }
+        }
+
+        private static ToggleResult SetLegacyGameZoneBacklight(int clampedUi)
+        {
+            ToggleResult res = new ToggleResult();
+            res.Key = "kb_backlight";
+            try
+            {
+                return LegionWmiClient.WithWmiInstance(LegionWmiClient.GameZoneClass, delegate(ManagementObject mo)
+                {
+                    LegionWmiClient.InvokeSetUInt(mo, "SetKeyboardLight", (uint)clampedUi);
+
+                    uint readback = 0;
+                    bool verified = false;
+                    for (int i = 0; i < ReadbackAttempts; i++)
+                    {
+                        Thread.Sleep(ReadbackDelayMs);
+                        if (LegionWmiClient.TryInvokeReadUInt(mo, "GetKeyboardLight", out readback) && (int)readback == clampedUi)
+                        {
+                            verified = true;
+                            break;
+                        }
+                    }
+
+                    res.NewLevel = (int)readback;
+                    res.Success = verified;
+                    if (verified)
+                    {
+                        res.Message = "键盘背光 · " + FormatToggleStateText("kb_backlight", clampedUi, 2);
+                    }
+                    else
+                    {
+                        res.Message = "键盘背光写入后读回不一致";
+                        res.RawError = string.Format(
+                            CultureInfo.InvariantCulture,
+                            "LENOVO_GAMEZONE_DATA.SetKeyboardLight: wrote={0}, readback GetKeyboardLight={1}",
+                            clampedUi, readback);
+                    }
+                    return res;
+                });
+            }
+            catch (Exception ex)
+            {
+                res.Success = false;
+                res.RawError = LegionWmiClient.UnwrapError(ex);
+                res.Message = "键盘背光切换失败 · " + res.RawError;
+                return res;
+            }
+        }
+
+        public string DiagnoseKeyboardBacklightReport()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("=== Keyboard Backlight Diagnostics (Read-Only) ===");
+
+            string dataErr;
+            List<LightingDataRow> rows = ReadLightingDataRows(out dataErr);
+            sb.AppendLine("[1] LENOVO_LIGHTING_DATA:");
+            if (!string.IsNullOrEmpty(dataErr))
+            {
+                sb.AppendLine("  error: " + dataErr);
+            }
+            else if (rows.Count == 0)
+            {
+                sb.AppendLine("  <no instances>");
+            }
+            else
+            {
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    sb.AppendLine("  row[" + i + "]: " + rows[i].RawSummary);
+                }
+            }
+
+            sb.AppendLine("[2] LENOVO_LIGHTING_METHOD.Get_Lighting_Current_Status(0):");
+            byte st;
+            byte br;
+            string mErr;
+            if (TryGetLightingCurrentStatus(0, out st, out br, out mErr))
+            {
+                sb.AppendLine(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "  Current_State_Type={0}, Current_Brightness_Level={1}",
+                    st, br));
+            }
+            else
+            {
+                sb.AppendLine("  unavailable: " + (mErr ?? "unknown"));
+            }
+
+            sb.AppendLine("[3] LENOVO_GAMEZONE_DATA Legacy:");
+            try
+            {
+                LegionWmiClient.WithWmiInstance(LegionWmiClient.GameZoneClass, delegate(ManagementObject mo)
+                {
+                    uint sup;
+                    uint lvl;
+                    bool hasSup = LegionWmiClient.TryInvokeReadUInt(mo, "IsSupportLightingFeature", out sup);
+                    bool hasLvl = LegionWmiClient.TryInvokeReadUInt(mo, "GetKeyboardLight", out lvl);
+                    sb.AppendLine(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "  IsSupportLightingFeature={0}, GetKeyboardLight={1}",
+                        hasSup ? sup.ToString(CultureInfo.InvariantCulture) : "<err>",
+                        hasLvl ? lvl.ToString(CultureInfo.InvariantCulture) : "<err>"));
+                    return true;
+                });
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("  error: " + LegionWmiClient.UnwrapError(ex));
+            }
+
+            sb.AppendLine("[4] HID VID_048D Interfaces:");
+            List<string> hids = NativeInterop.EnumerateLenovoHidInterfaces();
+            if (hids.Count == 0)
+            {
+                sb.AppendLine("  <none detected>");
+            }
+            else
+            {
+                for (int i = 0; i < hids.Count; i++)
+                {
+                    sb.AppendLine("  " + hids[i]);
+                }
+            }
+
+            int specLvl;
+            string specDev;
+            if (NativeInterop.TryReadSpectrumBrightness(out specLvl, out specDev))
+            {
+                sb.AppendLine(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "  Spectrum Read (0xFF89:0x07): level={0}, device={1}",
+                    specLvl, specDev));
+            }
+            else
+            {
+                sb.AppendLine("  Spectrum Read (0xFF89:0x07): <not present>");
+            }
+
+            BacklightProbeState probe = ProbeKeyboardBacklight();
+            sb.AppendLine(string.Format(
+                CultureInfo.InvariantCulture,
+                "[5] Active Backend: {0} (level={1}/{2}, raw={3}, rawRange={4}..{5})",
+                probe.BackendName ?? "None",
+                probe.UiLevel,
+                probe.UiMaxLevel,
+                probe.RawBrightness,
+                probe.MinRaw,
+                probe.MaxRaw));
+
+            return sb.ToString().TrimEnd();
         }
     }
 
@@ -701,6 +1435,11 @@ namespace LegionModeControl
         public static List<SystemBadgeInfo> ProbeSystemBadges()
         {
             return SharedToggleService.ProbeSystemBadges();
+        }
+
+        public static string DiagnoseKeyboardBacklight()
+        {
+            return SharedToggleService.DiagnoseKeyboardBacklightReport();
         }
     }
 }

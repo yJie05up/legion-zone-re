@@ -1840,12 +1840,39 @@ namespace LegionModeControl
         // --- HARDWARE EVENTS & POWER AUTOMATION ---
         private void OnHardwareEventChanged(object sender, HardwareEventArgs e)
         {
-            if (previewMode || isBusy) return;
+            if (previewMode) return;
+            bool isLightingEvent = e != null && string.Equals(e.Source, "LENOVO_LIGHTING_EVENT", StringComparison.OrdinalIgnoreCase);
+            if (isLightingEvent)
+            {
+                RefreshQuickTogglesFromHardwareEvent();
+                return;
+            }
+            if (isBusy) return;
             Dispatcher.BeginInvoke((Action)delegate()
             {
                 if (isBusy) return;
                 bool isPowerEvent = e != null && string.Equals(e.Source, "LENOVO_AC_PD_EVENT", StringComparison.OrdinalIgnoreCase);
                 RefreshFromHardwareEvent(isPowerEvent);
+            });
+        }
+
+        private void RefreshQuickTogglesFromHardwareEvent()
+        {
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                try
+                {
+                    List<QuickToggleInfo> toggles = LegionHardware.ProbeQuickToggles();
+                    Dispatcher.BeginInvoke((Action)delegate()
+                    {
+                        if (toggles != null)
+                        {
+                            currentToggles = toggles;
+                            RebuildQuickTogglesUi();
+                        }
+                    });
+                }
+                catch { }
             });
         }
 
@@ -2324,7 +2351,17 @@ namespace LegionModeControl
                         item.ApplyVisuals(themeEngine.Palette);
                     }
 
-                    if (!res.Success)
+                    if (res.Success)
+                    {
+                        SetStatus(
+                            StatusIconKind.Success,
+                            res.Message,
+                            currentState.HasValue ? currentState.Value.RawSummary : null,
+                            null,
+                            themeEngine.Palette.SuccessColor,
+                            false);
+                    }
+                    else
                     {
                         SetStatus(StatusIconKind.Warning, res.Message, res.RawError, null, themeEngine.Palette.WarningColor, true);
                     }
