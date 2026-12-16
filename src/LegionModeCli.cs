@@ -26,7 +26,7 @@ namespace LegionModeControl
 
         private static int Usage()
         {
-            Say("Usage: LegionMode.exe [status|quiet|balanced|performance|extreme|backup|restore|telemetry|toggles|kb-diag] [--log <path>]");
+            Say("Usage: LegionMode.exe [status|quiet|balanced|performance|extreme|backup|restore|telemetry|toggles|kb-diag|kb <off|low|high|0|1|2>] [--log <path>]");
             return 2;
         }
 
@@ -212,6 +212,31 @@ namespace LegionModeControl
             return 0;
         }
 
+        private static int RunKbSet(string levelArg)
+        {
+            if (string.IsNullOrEmpty(levelArg)) return Usage();
+            string s = levelArg.Trim().ToLowerInvariant();
+            int level;
+            if (s == "off" || s == "0") level = 0;
+            else if (s == "low" || s == "1") level = 1;
+            else if (s == "high" || s == "on" || s == "2") level = 2;
+            else if (!int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out level) || level < 0 || level > 10)
+            {
+                return Usage();
+            }
+
+            ToggleResult res = LegionHardware.SetQuickToggle("kb_backlight", level);
+            Say(string.Format(
+                CultureInfo.InvariantCulture,
+                "KB_SET target={0} success={1} newLevel={2} msg={3}{4}",
+                level,
+                res.Success ? "true" : "false",
+                res.NewLevel,
+                res.Message ?? string.Empty,
+                string.IsNullOrEmpty(res.RawError) ? string.Empty : (" | " + res.RawError)));
+            return res.Success ? 0 : 6;
+        }
+
         public static int Main(string[] args)
         {
             try { Console.OutputEncoding = Encoding.UTF8; } catch (IOException) { }
@@ -257,6 +282,7 @@ namespace LegionModeControl
                 if (cmd == "telemetry") return RunTelemetry();
                 if (cmd == "toggles") return RunToggles();
                 if (cmd == "kb-diag") return RunKbDiag();
+                if (cmd == "kb") return RunKbSet(rest.Count > 1 ? rest[1] : null);
 
                 uint target;
                 if (ModeDescriptor.TryParseKey(cmd, out target))

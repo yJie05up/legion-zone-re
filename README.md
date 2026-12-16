@@ -41,7 +41,7 @@ A fast, offline, zero-telemetry Windows desktop Control Center and CLI for Lenov
 - **Runtime-Probed Quick Hardware Toggles & Badges**: Dynamically probes supported hardware toggles and hides unsupported ones gracefully:
   - **Conservation Mode** (`conservation`) via `\\.\EnergyDrv` IOCTL (`0x831020F8` read / `0x831020FC` write) with readback verification
   - **Max Fan Cooling** (`fan_cooling`), **Panel Overdrive** (`overdrive`), **Win Key Lock** (`winkey_lock`), and **Touchpad Lock** (`touchpad_lock`) via `LENOVO_GAMEZONE_DATA`
-  - **Keyboard Backlight** (`kb_backlight`) via a 3-tier backend: `LENOVO_LIGHTING_DATA` + `LENOVO_LIGHTING_METHOD` (`Get_Lighting_Current_Status` / `Set_Lighting_Current_Status`, `UInt8`) primary, Spectrum USB HID (`0x048D`, `UsagePage=0xFF89`, `Usage=0x0007`) secondary, and legacy `LENOVO_GAMEZONE_DATA.GetKeyboardLight` fallback
+  - **Keyboard Backlight** (`kb_backlight`) via a 3-tier backend: `LENOVO_LIGHTING_DATA` + `LENOVO_LIGHTING_METHOD` invoked via Windows CIM/MI (`Microsoft.Management.Infrastructure.CimSession`, `CimType.UInt8`, strict 1-based guard when `Default_Brightness_Level >= 1`) primary, Spectrum USB HID (`0x048D`, `UsagePage=0xFF89`, `Usage=0x0007`) secondary, and legacy `LENOVO_GAMEZONE_DATA.GetKeyboardLight` fallback
   - Read-only system badges for **G-Sync** (`IsSupportGSync` / `GetGSyncStatus`) and **GPU Mode** (`IsSupportIGPUMode` / `GetIGPUModeStatus`)
 - **Zero-Polling Hardware Event Monitor & Glass OSD**: Uses WMI `ManagementEventWatcher` (`LENOVO_GAMEZONE_SMART_FAN_MODE_EVENT`, `LENOVO_GAMEZONE_THERMAL_MODE_EVENT`, `LENOVO_GAMEZONE_POWER_CHARGE_MODE_EVENT`, `LENOVO_AC_PD_EVENT`, and `LENOVO_LIGHTING_EVENT`) with 250 ms debounce to refresh performance state / `Fn+Space` backlight state and show a bottom-center click-through glass OSD pill on mode switches or `Fn+Q`.
 - **Tray Popover, Hotkeys & Single-Instance Wakeup**:
@@ -90,6 +90,7 @@ Run from an **elevated (Administrator)** terminal (CLI does not auto-elevate via
 | `telemetry` | — | Read-only probe of CPU/GPU temps, fan RPMs, battery %, and AC online status |
 | `toggles` | — | Read-only probe of supported quick hardware toggles and G-Sync / GPU mode badges |
 | `kb-diag` | — | Read-only diagnostic dump of `LENOVO_LIGHTING_DATA`, `LENOVO_LIGHTING_METHOD`, legacy WMI, and `VID_048D` HID interfaces |
+| `kb <level>` | — | Set keyboard backlight (`off`/`low`/`high` or `0`/`1`/`2`) with readback verification |
 | `--log <path>` | — | Optional flag to mirror CLI stdout lines to a UTF-8 log file |
 
 ### CLI Exit Codes
@@ -130,11 +131,11 @@ Full evidence and logs are recorded in [`VERIFICATION.md`](./VERIFICATION.md) an
 
 - **v1 & v2 Live Hardware (Elevated)**:
   - v1 verified admin WMI readback (`224/224/1`), `SetSmartFanMode` `result-object=<absent>` handling, CLI transitions (`quiet=1`, `balanced=2`, `performance=3`, `restore=224`, plus idempotent no-write checks), and WinForms `GUI_SMOKE` end-to-end (`224 -> 2 -> 3 -> 224`).
-  - v2 live testing confirmed GUI mode switching, `Fn+Q` / AC event sync with glass OSD, live `telemetry` sensors, quick toggles (except initial keyboard backlight mismatch), and elevated `LegionMode.exe kb-diag` confirming `LENOVO_LIGHTING_METHOD` (`raw=2`, `rawRange=1..3`) as the true backlight interface on this hardware.
+  - v2 live testing confirmed GUI mode switching, `Fn+Q` / AC event sync with glass OSD, live `telemetry` sensors, quick toggles (except initial keyboard backlight mismatch), elevated `LegionMode.exe kb-diag`, `Fn+Space` raw progression (`1 -> 2 -> 3`), and direct `Invoke-CimMethod` (`CimSession`) verification (`1->1`, `2->2`, `3->3`, `2->2`).
 - **v2 Build, Isolation & Non-Elevated Safety**:
-  - `build.cmd`, `build-smoke.cmd`, and `build-preview.cmd` compile with **0 errors and 0 warnings** (`LegionMode.exe` 81,920 B, `LegionModeGui.exe` 204,288 B).
+  - `build.cmd`, `build-smoke.cmd`, and `build-preview.cmd` compile with **0 errors and 0 warnings** (`LegionMode.exe` 85,504 B, `LegionModeGui.exe` 207,360 B).
   - Binary string check confirms `UI_PREVIEW`, `RunPreview`, and `ApplyPreviewScenario` are **absent** from formal `LegionModeGui.exe`, while `requireAdministrator` and `PerMonitorV2` manifest entries are embedded.
-  - Non-elevated `LegionMode.exe status` and `LegionMode.exe kb-diag` exit cleanly with code **`3`** and an administrator error message without touching firmware.
+  - Non-elevated `LegionMode.exe status`, `LegionMode.exe kb-diag`, and `LegionMode.exe kb low` exit cleanly with code **`3`** and an administrator error message without touching firmware.
   - All 11 preview state/theme combinations (`extreme` dark/light, `balanced` dark/light, `settings` dark/light, `error` dark, `mismatch` dark, `busy` dark, `power-gate` dark, `osd` dark) were rendered and visually inspected.
 
 ### Pending Final Live-Hardware Confirmation by User

@@ -53,7 +53,7 @@ powerCharge=1
 
 | 脚本 | 产物 | 说明与验证结果 |
 | --- | --- | --- |
-| `build.cmd` | `LegionMode.exe`（81,920 bytes）、`LegionModeGui.exe`（204,288 bytes） | x64 `/optimize+ /codepage:65001`，正式 GUI 内嵌 `assets/legion-mode.ico`（28,111 bytes）与 `LegionModeGui.manifest`（`requireAdministrator` + `PerMonitorV2`） |
+| `build.cmd` | `LegionMode.exe`（85,504 bytes）、`LegionModeGui.exe`（207,360 bytes） | x64 `/optimize+ /codepage:65001`，链接系统 GAC `Microsoft.Management.Infrastructure.dll`（CIM/MI API），正式 GUI 内嵌 `assets/legion-mode.ico`（28,111 bytes）与 `LegionModeGui.manifest`（`requireAdministrator` + `PerMonitorV2`） |
 | `build-smoke.cmd` | `LegionModeGuiSmoke.exe` | 复用同一份源码，启用 `/define:GUI_SMOKE`，保留 `--smoke-log <path>` 自动点击均衡/野兽/恢复验证路径 |
 | `build-preview.cmd` | `tools/LegionModeGuiPreview.exe` | 启用 `/define:UI_PREVIEW`，仅供无管理员界面状态渲染与图标导出 |
 
@@ -61,7 +61,7 @@ powerCharge=1
 
 ### 3.2 非管理员 CLI 安全降级
 
-- 非管理员运行 `LegionMode.exe status` 与 `LegionMode.exe kb-diag`：均返回退出码 **`3`**，输出明确提示：`ERROR This tool must run elevated (Administrator) to access Lenovo firmware WMI.`，未触及固件。
+- 非管理员运行 `LegionMode.exe status`、`LegionMode.exe kb-diag` 与 `LegionMode.exe kb low`：均返回退出码 **`3`**，输出明确提示：`ERROR This tool must run elevated (Administrator) to access Lenovo firmware WMI.`，未触及固件。
 
 ### 3.3 视觉与交互状态预览 QA（`tools/LegionModeGuiPreview.exe`）
 
@@ -112,9 +112,14 @@ QA 复核期间发现并修复的缺陷：
 
 根因与修复：
 - 本机键盘背光实际由 `LENOVO_LIGHTING_DATA` + `LENOVO_LIGHTING_METHOD`（`Get_Lighting_Current_Status` / `Set_Lighting_Current_Status`，`UInt8` 参数，`rawRange=1..3`）控制，旧版 `LENOVO_GAMEZONE_DATA.SetKeyboardLight` / `GetKeyboardLight` 返回陈旧 `0` 且不生效。
-- 已重构 `QuickToggleService` 为三级后端：`LENOVO_LIGHTING_METHOD`（优先）→ Spectrum USB HID（`0x048D`, `0xFF89:0x07`）→ 旧版 `LENOVO_GAMEZONE_DATA`（仅兜底），并订阅 `LENOVO_LIGHTING_EVENT` 实现 `Fn+Space` 状态同步；同时修正 `Control_Interface` 字段解析与成功点击后状态栏绿色回执更新。
+- 管理员实机 `Fn+Space` 循环读取确认：`1`（关闭）→ `2`（低亮）→ `3`（高亮），`Current_State_Type=0`。
+- 管理员 PowerShell `Invoke-CimMethod`（Windows MI/CIM `CimSession` API）实机四步验证通过：`instances=1: ACPI\PNP0C14\GMZN_0`，`write=1 -> read state=0 bright=1`、`write=2 -> read state=0 bright=2`、`write=3 -> read state=0 bright=3`、`write=2 -> read state=0 bright=2`（`ReturnValue` 为空但读回 100% 一致）。
+- 先前使用 `System.Management` 调用及对 1-based EC 误写 `bright=0` 回退时曾出现 `readback state=0, bright=4`。现已：
+  1. 将 `LENOVO_LIGHTING_METHOD` 主调用路径切换为 Windows 内置 `Microsoft.Management.Infrastructure.CimSession`（`CimType.UInt8`），保留 `System.Management` 兜底；
+  2. 当 `Default_Brightness_Level >= 1` 时严格锁定 `1..Brightness_Level` 范围，禁止触发写 `0` 的 0-based 回退；写入后等待 `250 ms` 并轮询读回；
+  3. 保留 Spectrum USB HID（`0x048D`, `0xFF89:0x07`）二级与旧版 `LENOVO_GAMEZONE_DATA` 三级兜底，并订阅 `LENOVO_LIGHTING_EVENT` 同步 `Fn+Space`；新增 `LegionMode.exe kb <off|low|high|0|1|2>` CLI 子命令。
 
 ### 4.3 仍待用户在实机环境下最终确认的项目
 
-1. 重新打开新版 `LegionModeGui.exe`（204,288 bytes），点击「键盘背光」在关闭/低亮/高亮间切换并按 `Fn+Space` 验证事件同步与读回一致。
+1. 重新打开新版 `LegionModeGui.exe`（207,360 bytes）或运行管理员 `.\LegionMode.exe kb high` / `low` / `off`，确认点击「键盘背光」读回一致与 `Fn+Space` 事件同步。
 2. 物理断开交流电源（`PowerChargeMode == 2`）时的实机门控拦截表现仍未在电池断电状态下实测。

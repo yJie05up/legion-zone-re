@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Management;
 using System.Text;
 using System.Threading;
+using Microsoft.Management.Infrastructure;
 
 namespace LegionModeControl
 {
@@ -275,7 +276,8 @@ namespace LegionModeControl
         private const string LightingDataClass = "LENOVO_LIGHTING_DATA";
         private const string LightingMethodClass = "LENOVO_LIGHTING_METHOD";
         private const int LightingReadbackAttempts = 10;
-        private const int LightingReadbackDelayMs = 120;
+        private const int LightingReadbackDelayMs = 150;
+        private const int LightingInitialSettleMs = 250;
         private static bool? cachedLightingZeroBased;
 
         private sealed class LightingDataRow
@@ -288,6 +290,8 @@ namespace LegionModeControl
             public int LightingInterface;
             public bool HasBrightnessLevel;
             public int BrightnessLevel;
+            public bool HasDefaultBrightnessLevel;
+            public int DefaultBrightnessLevel;
             public string RawSummary;
         }
 
@@ -306,6 +310,7 @@ namespace LegionModeControl
             public int UiMaxLevel;
             public int MinRaw;
             public int MaxRaw;
+            public bool ExplicitOneBased;
             public int RawBrightness;
             public int RawStateType;
             public LightingDataRow LightingData;
@@ -687,6 +692,11 @@ namespace LegionModeControl
                                         row.HasBrightnessLevel = true;
                                         row.BrightnessLevel = intVal;
                                     }
+                                    else if (string.Equals(p.Name, "Default_Brightness_Level", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        row.HasDefaultBrightnessLevel = true;
+                                        row.DefaultBrightnessLevel = intVal;
+                                    }
                                 }
                                 row.RawSummary = raw.ToString();
                                 rows.Add(row);
@@ -753,6 +763,68 @@ namespace LegionModeControl
             stateType = 0;
             brightness = 0;
             error = null;
+
+            string cimError = null;
+            try
+            {
+                using (CimSession session = CimSession.Create(null))
+                {
+                    List<CimInstance> instances = new List<CimInstance>();
+                    try
+                    {
+                        foreach (CimInstance inst in session.EnumerateInstances(LegionWmiClient.WmiNamespace, LightingMethodClass))
+                        {
+                            instances.Add(inst);
+                        }
+
+                        if (instances.Count == 0)
+                        {
+                            cimError = "No CIM LENOVO_LIGHTING_METHOD instance.";
+                        }
+                        else
+                        {
+                            CimInstance target = instances[0];
+                            CimMethodParametersCollection inParams = new CimMethodParametersCollection();
+                            inParams.Add(CimMethodParameter.Create("Lighting_ID", lightingId, Microsoft.Management.Infrastructure.CimType.UInt8, CimFlags.In));
+                            using (CimMethodResult result = session.InvokeMethod(LegionWmiClient.WmiNamespace, target, "Get_Lighting_Current_Status", inParams))
+                            {
+                                object retVal = result.ReturnValue != null ? result.ReturnValue.Value : null;
+                                if (retVal is bool && !((bool)retVal))
+                                {
+                                    cimError = "CIM Get_Lighting_Current_Status returned false.";
+                                }
+                                else
+                                {
+                                    CimMethodParameter brParam = result.OutParameters["Current_Brightness_Level"];
+                                    CimMethodParameter stParam = result.OutParameters["Current_State_Type"];
+                                    if (brParam != null && brParam.Value != null)
+                                    {
+                                        brightness = Convert.ToByte(brParam.Value, CultureInfo.InvariantCulture);
+                                        stateType = (stParam != null && stParam.Value != null)
+                                            ? Convert.ToByte(stParam.Value, CultureInfo.InvariantCulture)
+                                            : (byte)0;
+                                        return true;
+                                    }
+                                    cimError = "CIM Get_Lighting_Current_Status missing Current_Brightness_Level.";
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        for (int i = 0; i < instances.Count; i++)
+                        {
+                            if (instances[i] != null) instances[i].Dispose();
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                cimError = "CIM: " + LegionWmiClient.UnwrapError(ex);
+            }
+
+            // Fallback to System.Management
             try
             {
                 byte stOut = 0;
@@ -785,19 +857,63 @@ namespace LegionModeControl
                 });
                 stateType = stOut;
                 brightness = brOut;
-                if (!ok) error = "Get_Lighting_Current_Status returned empty or false.";
+                if (!ok) error = (cimError != null ? cimError + " | " : string.Empty) + "WMI Get_Lighting_Current_Status returned empty or false.";
                 return ok;
             }
             catch (Exception ex)
             {
-                error = LegionWmiClient.UnwrapError(ex);
+                error = (cimError != null ? cimError + " | " : string.Empty) + "WMI: " + LegionWmiClient.UnwrapError(ex);
                 return false;
             }
         }
 
         private static string InvokeSetLightingCurrentStatus(byte lightingId, byte stateType, byte brightness)
         {
-            return LegionWmiClient.WithWmiInstance(LightingMethodClass, delegate(ManagementObject mo)
+            string cimError = null;
+            try
+            {
+                using (CimSession session = CimSession.Create(null))
+                {
+                    List<CimInstance> instances = new List<CimInstance>();
+                    try
+                    {
+                        foreach (CimInstance inst in session.EnumerateInstances(LegionWmiClient.WmiNamespace, LightingMethodClass))
+                        {
+                            instances.Add(inst);
+                        }
+
+                        if (instances.Count > 0)
+                        {
+                            CimInstance target = instances[0];
+                            CimMethodParametersCollection inParams = new CimMethodParametersCollection();
+                            inParams.Add(CimMethodParameter.Create("Lighting_ID", lightingId, Microsoft.Management.Infrastructure.CimType.UInt8, CimFlags.In));
+                            inParams.Add(CimMethodParameter.Create("Current_State_Type", stateType, Microsoft.Management.Infrastructure.CimType.UInt8, CimFlags.In));
+                            inParams.Add(CimMethodParameter.Create("Current_Brightness_Level", brightness, Microsoft.Management.Infrastructure.CimType.UInt8, CimFlags.In));
+
+                            using (CimMethodResult result = session.InvokeMethod(LegionWmiClient.WmiNamespace, target, "Set_Lighting_Current_Status", inParams))
+                            {
+                                object retVal = (result != null && result.ReturnValue != null) ? result.ReturnValue.Value : null;
+                                return "via=CIM ReturnValue=" + (retVal == null ? "<absent>" : Convert.ToString(retVal, CultureInfo.InvariantCulture));
+                            }
+                        }
+                        cimError = "No CIM LENOVO_LIGHTING_METHOD instance.";
+                    }
+                    finally
+                    {
+                        for (int i = 0; i < instances.Count; i++)
+                        {
+                            if (instances[i] != null) instances[i].Dispose();
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                cimError = LegionWmiClient.UnwrapError(ex);
+            }
+
+            // Fallback to System.Management
+            string wmiRes = LegionWmiClient.WithWmiInstance(LightingMethodClass, delegate(ManagementObject mo)
             {
                 using (ManagementBaseObject input = mo.GetMethodParameters("Set_Lighting_Current_Status"))
                 {
@@ -811,7 +927,7 @@ namespace LegionModeControl
 
                     using (ManagementBaseObject result = mo.InvokeMethod("Set_Lighting_Current_Status", input, null))
                     {
-                        if (result == null) return "result-object=<absent>";
+                        if (result == null) return "via=WMI result-object=<absent>";
                         object ret = null;
                         foreach (PropertyData p in result.Properties)
                         {
@@ -821,20 +937,29 @@ namespace LegionModeControl
                                 break;
                             }
                         }
-                        return "ReturnValue=" + (ret == null ? "<absent>" : ret.ToString());
+                        return "via=WMI ReturnValue=" + (ret == null ? "<absent>" : ret.ToString());
                     }
                 }
             });
+            return string.IsNullOrEmpty(cimError) ? wmiRes : (wmiRes + " (cimErr=" + cimError + ")");
         }
 
-        private static void ComputeLightingRange(int dataBrightnessLevel, int rawBrightness, out int minRaw, out int maxRaw)
+        private static void ComputeLightingRange(int dataBrightnessLevel, int defaultBrightnessLevel, int rawBrightness, out int minRaw, out int maxRaw, out bool explicitOneBased)
         {
+            explicitOneBased = false;
             bool useZeroBased;
-            if (cachedLightingZeroBased.HasValue)
+
+            if (defaultBrightnessLevel >= 1)
+            {
+                explicitOneBased = true;
+                cachedLightingZeroBased = false;
+                useZeroBased = false;
+            }
+            else if (cachedLightingZeroBased.HasValue)
             {
                 useZeroBased = cachedLightingZeroBased.Value;
             }
-            else if (rawBrightness == 0)
+            else if (rawBrightness == 0 || defaultBrightnessLevel == 0)
             {
                 cachedLightingZeroBased = true;
                 useZeroBased = true;
@@ -857,7 +982,7 @@ namespace LegionModeControl
                 maxRaw = Math.Max(2, dataBrightnessLevel);
             }
 
-            if (rawBrightness > maxRaw)
+            if (dataBrightnessLevel < 2 && rawBrightness > maxRaw)
             {
                 maxRaw = rawBrightness;
             }
@@ -915,9 +1040,11 @@ namespace LegionModeControl
             if (TryGetLightingCurrentStatus(0, out ecStateType, out ecBrightness, out ecErr))
             {
                 int dataMax = (primaryData != null && primaryData.HasBrightnessLevel) ? primaryData.BrightnessLevel : 0;
+                int defBright = (primaryData != null && primaryData.HasDefaultBrightnessLevel) ? primaryData.DefaultBrightnessLevel : -1;
                 int minRaw;
                 int maxRaw;
-                ComputeLightingRange(dataMax, ecBrightness, out minRaw, out maxRaw);
+                bool explicitOneBased;
+                ComputeLightingRange(dataMax, defBright, ecBrightness, out minRaw, out maxRaw, out explicitOneBased);
 
                 int uiMax = Math.Max(1, maxRaw - minRaw);
                 int uiLevel = Math.Max(0, Math.Min(uiMax, (int)ecBrightness - minRaw));
@@ -928,6 +1055,7 @@ namespace LegionModeControl
                 state.RawBrightness = ecBrightness;
                 state.MinRaw = minRaw;
                 state.MaxRaw = maxRaw;
+                state.ExplicitOneBased = explicitOneBased;
                 state.UiMaxLevel = uiMax;
                 state.UiLevel = uiLevel;
                 return state;
@@ -1020,7 +1148,8 @@ namespace LegionModeControl
             byte targetRaw = (byte)(probe.MinRaw + clampedUi);
             try
             {
-                InvokeSetLightingCurrentStatus(0, 0, targetRaw);
+                string setDiag = InvokeSetLightingCurrentStatus(0, 0, targetRaw);
+                Thread.Sleep(LightingInitialSettleMs);
 
                 byte rbState = 0;
                 byte rbBright = (byte)probe.RawBrightness;
@@ -1029,12 +1158,12 @@ namespace LegionModeControl
 
                 for (int i = 0; i < LightingReadbackAttempts; i++)
                 {
-                    Thread.Sleep(LightingReadbackDelayMs);
                     if (TryGetLightingCurrentStatus(0, out rbState, out rbBright, out rbErr) && rbBright == targetRaw)
                     {
                         verified = true;
                         break;
                     }
+                    Thread.Sleep(LightingReadbackDelayMs);
                 }
 
                 if (verified)
@@ -1049,24 +1178,25 @@ namespace LegionModeControl
                     return res;
                 }
 
-                // Auto-probe 0-based fallback if initial raw was non-zero on a 0-based controller (e.g. 0..2)
-                if (probe.MinRaw == 1 && !cachedLightingZeroBased.HasValue)
+                // Auto-probe 0-based fallback ONLY when Default_Brightness_Level did NOT explicitly indicate 1-based
+                if (!probe.ExplicitOneBased && probe.MinRaw == 1 && !cachedLightingZeroBased.HasValue)
                 {
                     int dataMax = (probe.LightingData != null && probe.LightingData.HasBrightnessLevel) ? probe.LightingData.BrightnessLevel : 0;
                     int zeroMaxRaw = dataMax >= 3 ? (dataMax - 1) : (dataMax >= 1 ? dataMax : 2);
                     int zeroUi = Math.Max(0, Math.Min(zeroMaxRaw, clampedUi));
                     byte zeroTarget = (byte)zeroUi;
 
-                    InvokeSetLightingCurrentStatus(0, 0, zeroTarget);
+                    setDiag = InvokeSetLightingCurrentStatus(0, 0, zeroTarget);
+                    Thread.Sleep(LightingInitialSettleMs);
                     bool zeroVerified = false;
                     for (int i = 0; i < LightingReadbackAttempts; i++)
                     {
-                        Thread.Sleep(LightingReadbackDelayMs);
                         if (TryGetLightingCurrentStatus(0, out rbState, out rbBright, out rbErr) && rbBright == zeroTarget)
                         {
                             zeroVerified = true;
                             break;
                         }
+                        Thread.Sleep(LightingReadbackDelayMs);
                     }
 
                     if (zeroVerified)
@@ -1081,12 +1211,13 @@ namespace LegionModeControl
                 }
 
                 res.Success = false;
-                res.NewLevel = Math.Max(0, (int)rbBright - probe.MinRaw);
+                res.NewLevel = Math.Max(0, Math.Min(probe.UiMaxLevel, (int)rbBright - probe.MinRaw));
                 res.Message = "键盘背光写入后读回不一致";
                 res.RawError = string.Format(
                     CultureInfo.InvariantCulture,
-                    "LENOVO_LIGHTING_METHOD(id=0): wrote state=0, bright={0}; readback state={1}, bright={2}; data: type={3}, iface={4}, max={5}{6}",
+                    "LENOVO_LIGHTING_METHOD(id=0): wrote state=0, bright={0} ({1}); readback state={2}, bright={3}; data: type={4}, iface={5}, max={6}{7}",
                     targetRaw,
+                    setDiag,
                     rbState,
                     rbBright,
                     (probe.LightingData != null && probe.LightingData.HasType) ? probe.LightingData.LightingType.ToString(CultureInfo.InvariantCulture) : "N/A",
