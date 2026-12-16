@@ -1,71 +1,176 @@
-# Legion 轻量模式控制
+**English** | [简体中文](./README.zh-CN.md)
 
-一个本地、轻量、开源的替代入口，只做一件事：通过联想固件已有的 WMI 接口读取和切换性能模式。**不需要启动 Legion Zone 的大型界面**，也不修改、卸载或加速原应用。
+# Legion Lightweight Mode Control
 
-> 适用环境：本机实测为 Lenovo Legion Zone 2.0.30.11033、Windows x64、.NET Framework 4.x。不同机型的 WMI 实现可能不同，先运行 `LegionMode.exe status` 确认可读。
+A fast, offline, zero-telemetry Windows desktop Control Center and CLI for Lenovo Legion laptops that reads and switches firmware thermal/performance modes directly via Lenovo's existing WMI interface—**without launching the heavy Legion Zone UI** and without modifying, uninstalling, or terminating `Legion Zone` or `LZService`.
 
-## 直接使用
+> **Compatibility Notice**: Verified on a Lenovo Legion laptop running Windows x64, .NET Framework 4.x, and Lenovo Legion Zone `2.0.30.11033` firmware WMI (`root\wmi\LENOVO_GAMEZONE_DATA`). Firmware implementations vary across models and BIOS versions—run `LegionMode.exe status` from an elevated terminal first to verify WMI readability on your device.
 
-双击 [`LegionModeGui.exe`](./LegionModeGui.exe)，在 Windows UAC 中允许管理员权限。窗口约 544×526，提供四张模式卡片、「刷新状态」与「恢复原始模式 · 超能模式」。
+---
 
-![图形界面预览（无管理员权限时正确显示不可用；正式版请以管理员身份运行）](./docs/gui-error-state.png)
+## Visual Showcase
 
-- **安静模式**：`1`（即原界面的静音/安静档）
-- **均衡模式**：`2`
-- **野兽模式**：`3`
-- **超能模式**：`224`
+> **Note**: The images below are rendered by the offline preview build ([`tools/LegionModeGuiPreview.exe`](./build-preview.cmd)) to demonstrate UI states without mutating live firmware. See [Verification & Compatibility](#verification--compatibility) for what has been verified live vs. in preview.
 
-点击后程序直接调用固件 WMI 写入，然后轮询回读 `ThermalMode` 与 `SmartFanMode`；两路都等于目标值才以该模式的强调色显示「已生效」。失败、拒绝访问或记录不一致会留在状态栏，不会静默成功。
+| Control Center (Dark) | Control Center (Light) |
+| :---: | :---: |
+| ![Control Center Dark Preview](./docs/preview-dark.png) | ![Control Center Light Preview](./docs/preview-light.png) |
 
-首次真正切换前自动保存原始快照到 `%LOCALAPPDATA%\LegionMode\snapshot.txt`，已有快照不会被覆盖。「恢复原始模式」实际写入快照保存的模式并读回验证。原 Legion Zone 可以继续保留，本工具不终止任何联想服务。
+| Settings Sheet (Dark) | Non-Admin / Error State |
+| :---: | :---: |
+| ![Settings Sheet Dark Preview](./docs/preview-settings-dark.png) | ![Error State Dark Preview](./docs/preview-error-dark.png) |
 
-## 命令行（可选）
+**Click-Through Glass OSD Pill (`Fn+Q` / Mode Switch)**
 
-在**管理员**终端中运行；CLI 没有自动提权清单。
+![Glass OSD Pill Preview](./docs/preview-osd.png)
+
+---
+
+## Features
+
+### Apple-Style .NET 4.x WPF Control Center (`LegionModeGui.exe`)
+
+- **Compact Frosted Glass Window (`468 px` wide)**: Built on native .NET 4.x WPF (`WindowChrome`) with Windows 11 Acrylic/Mica DWM backdrop (`DWMSBT_TRANSIENTWINDOW` / `DWMSBT_MAINWINDOW` fallback), rounded window corners (`DWMWCP_ROUND`), and clean opaque fallback on Windows 10.
+- **Auto / Dark / Light Themes**: Follows Windows `AppsUseLightTheme` and `UserPreferenceChanged` automatically, or switches manually between Obsidian Dark and Porcelain Light.
+- **4 Whitelisted Performance Modes**:
+  - **Quiet** (`1`, `Ctrl+Alt+1`) — Low power, low acoustics
+  - **Balanced** (`2`, `Ctrl+Alt+2`) — Daily automatic balance
+  - **Performance** (`3`, `Ctrl+Alt+3`) — Higher performance envelope
+  - **Extreme** (`224`, `Ctrl+Alt+4`) — Full performance (recommended with original AC adapter)
+- **On-Demand Mini Telemetry Pill**: Refreshes every 2 seconds **only while the window is visible and not minimized** (zero background polling when hidden to tray). Reads CPU/GPU temperatures and CPU/GPU fan RPM via `LENOVO_OTHER_METHOD.GetFeatureValue` with `LENOVO_GAMEZONE_DATA` fallback, plus OS `GetSystemPowerStatus` for AC/battery percentage. Invalid/unavailable sensors display `--` / `N/A` and are never fabricated.
+- **Runtime-Probed Quick Hardware Toggles & Badges**: Dynamically probes supported hardware toggles and hides unsupported ones gracefully:
+  - **Conservation Mode** (`conservation`) via `\\.\EnergyDrv` IOCTL (`0x831020F8` read / `0x831020FC` write) with readback verification
+  - **Max Fan Cooling** (`fan_cooling`), **Panel Overdrive** (`overdrive`), **Win Key Lock** (`winkey_lock`), **Touchpad Lock** (`touchpad_lock`), and **Keyboard Backlight** (`kb_backlight`, levels `0/1/2`) via `LENOVO_GAMEZONE_DATA`
+  - Read-only system badges for **G-Sync** (`IsSupportGSync` / `GetGSyncStatus`) and **GPU Mode** (`IsSupportIGPUMode` / `GetIGPUModeStatus`)
+- **Zero-Polling Hardware Event Monitor & Glass OSD**: Uses WMI `ManagementEventWatcher` (`LENOVO_GAMEZONE_SMART_FAN_MODE_EVENT`, `LENOVO_GAMEZONE_THERMAL_MODE_EVENT`, `LENOVO_GAMEZONE_POWER_CHARGE_MODE_EVENT`, `LENOVO_AC_PD_EVENT`) with 250 ms debounce to refresh state and show a bottom-center click-through glass OSD pill when switching modes or pressing `Fn+Q`.
+- **Tray Popover, Hotkeys & Single-Instance Wakeup**:
+  - System tray icon with mode-colored status pip, left-click taskbar-anchored popover (toggleable in Settings), right-click context menu, and optional close-to-tray.
+  - Global hotkeys (`Ctrl+Alt+1~4`, toggleable in Settings).
+  - `SingleInstanceGuard` (`Local\LegionModeGui_Mutex` + `Local\LegionModeGui_Wakeup`) focuses the existing instance instead of spawning duplicates.
+- **Opt-In Settings**:
+  - **AC/Battery Auto-Switch Rule** (default **OFF**): Only triggers on actual AC online/offline transitions, never overrides manual choices continuously, and respects the `PowerCharge=2` gate.
+  - **No-UAC Desktop Launcher** (explicit manual install/remove only, never created on startup): Registers an on-demand `LegionModeControl` scheduled task (`RL HIGHEST`, no startup trigger) and a Desktop shortcut (`Legion 性能控制.lnk` or `.cmd` fallback) to avoid repeated UAC prompts.
+
+---
+
+## Safety & Firmware Design
+
+This tool was built from static analysis of Lenovo Legion Zone `2.0.30.11033` (`main.38e4a58b4d0.js` → `SetSmartFanMode` and `plugin\PWMI.dll`) and verified against live firmware WMI:
+
+1. **Strict Mode Whitelist (`{1, 2, 3, 224}`)**: Only the four standard thermal modes are ever written. Mode `255` (Custom) involves SQL profiles, custom fan curves, and OC/RGB state in Legion Zone and is **explicitly refused** on both normal switches and snapshot restores.
+2. **Readback-Only Success Criteria**: On tested Lenovo firmware, `SetSmartFanMode` succeeds while .NET `InvokeMethod` returns a `null` result object (`result-object=<absent>`). The backend never treats `null` as failure or return values as proof of success; it polls `GetThermalMode` and `GetSmartFanMode` (up to `15 × 180 ms`) and only reports success when **both** readbacks match the target mode.
+3. **Power Charge Gate (`PowerChargeMode == 2`)**: Matches Legion Zone's safety check by refusing writes to `3` (Performance) or `224` (Extreme) whenever `GetPowerChargeMode() == 2`, on **both** direct switches and `restore`.
+4. **Automatic First-Switch Baseline Snapshot**: Before the first real firmware write, the current state is atomically written (`.tmp` + move) to `%LOCALAPPDATA%\LegionMode\snapshot.txt` (`version=1`). Existing snapshots are never overwritten automatically unless you run `LegionMode.exe backup`.
+5. **Strict Non-Invasion**: Does not modify `C:\Program Files (x86)\Lenovo\LegionZone\`, `LZService`, drivers, Windows power plans, fan curves, OC, or RGB lighting. Local diagnostics (`gui-trace.log` bounded at ~128 KB, `gui-error.log` bounded at ~256 KB) and `settings.conf` stay strictly inside `%LOCALAPPDATA%\LegionMode\`.
+6. **Honest Error Reporting**: Non-elevated access, readback mismatches, and power-gated rejections never masquerade as success—the UI displays distinct warning/error icons and expands diagnostic raw values (`ThermalMode`, `SmartFanMode`, `PowerCharge`).
+
+---
+
+## CLI Reference (`LegionMode.exe`)
+
+Run from an **elevated (Administrator)** terminal (CLI does not auto-elevate via manifest):
 
 ```powershell
-cd F:\vibe-coding\legion-zone-re
-.\LegionMode.exe status                  # 只读：热模式 / 智慧风扇模式 / 供电状态 / 生效模式
-.\LegionMode.exe quiet                   # 安静 1
-.\LegionMode.exe balanced                # 均衡 2
-.\LegionMode.exe performance             # 野兽 3
-.\LegionMode.exe extreme                 # 超能 224
-.\LegionMode.exe restore                 # 实际写回原始快照并验证
-.\LegionMode.exe backup                  # 用当前状态更新原始快照（会覆盖）
-.\LegionMode.exe balanced --log .\switch.txt  # 可指定日志，默认只在屏幕输出
+.\LegionMode.exe status
+.\LegionMode.exe balanced
+.\LegionMode.exe extreme --log .\switch.log
+.\LegionMode.exe restore
 ```
 
-退出码：`0` 已读回验证或已处于目标；`3` 权限/接口或未预期异常；`6` 写入后读回不一致；`7` 供电门控拒绝。程序**不把 WMI 方法返回值当作成功证据**：在这台机器上 `SetSmartFanMode` 已生效时 .NET 返回的结果对象仍可能为 `null`，所以成功只由设备读数决定。
+| Command | Aliases | Description |
+| --- | --- | --- |
+| `status` | `get` | Read-only check of `ThermalMode`, `SmartFanMode`, `PowerChargeMode`, and `Effective` mode |
+| `quiet` | `silent` | Switch to Quiet mode (`1`) and verify dual-channel readback |
+| `balanced` | `balance` | Switch to Balanced mode (`2`) and verify dual-channel readback |
+| `performance` | `beast` | Switch to Performance mode (`3`, subject to `powerCharge != 2`) and verify readback |
+| `extreme` | — | Switch to Extreme mode (`224`, subject to `powerCharge != 2`) and verify readback |
+| `backup` | — | Read current firmware state and overwrite `%LOCALAPPDATA%\LegionMode\snapshot.txt` |
+| `restore` | — | Write back the mode saved in `snapshot.txt` (refuses `255` and gated modes) and verify readback |
+| `telemetry` | — | Read-only probe of CPU/GPU temps, fan RPMs, battery %, and AC online status |
+| `toggles` | — | Read-only probe of supported quick hardware toggles and G-Sync / GPU mode badges |
+| `--log <path>` | — | Optional flag to mirror CLI stdout lines to a UTF-8 log file |
 
-## 链路结论
+### CLI Exit Codes
 
-1. Legion Zone 2.0.30.11033 是 CEF 前端 + `LZService` 等原生组件的大型应用；界面热模式入口在 `main.38e4a58b4d0.js` 的 `thermalModeChange(e)`，最终调用模块 21 的 `SetSmartFanMode(Data)`。
-2. REA 对 `plugin\PWMI.dll` 的静态分析定位了 WMI 初始化、`LENOVO_GAMEZONE_DATA` 方法查找以及 `ExecMethod` 调用链；前端/后端枚举与实机读数一致。原 PWMI 通过 COM/WMI 调固件，本工具用同一契约的 .NET `System.Management` 管理员调用，不需要加载庞大 Electron/CEF 界面。
-3. 实机管理员只读方法得到：`GetThermalMode=224`、`GetSmartFanMode=224`、`GetPowerChargeMode=1`。普通权限 WMI 被拒绝，所以 GUI 清单要求管理员权限，这是固件接口约束，不是遥测或安装器。
-4. 仅实现四种常规界面模式，不支持 `255` 自定义：前端写自定义会联动 SQL 配置、自定义曲线甚至 OC/灯效，超出轻量替代范围。本工具不触碰风扇曲线、充电阈值、灯效、显卡超频或 Windows 电源计划。
+| Exit Code | Meaning |
+| :---: | --- |
+| `0` | Success (read completed, write verified by dual-channel readback, or already at target) |
+| `2` | Invalid or missing CLI arguments (prints usage) |
+| `3` | Not running as Administrator, WMI/snapshot error, or unexpected exception |
+| `6` | Write invoked, but dual-channel readback did not converge to target (`VERIFY_FAILED`) |
+| `7` | Refused due to restricted power state (`powerCharge=2` blocks `performance` / `extreme`) |
 
-## 安全与回滚
+---
 
-- 原快照：`thermal=224, smartFan=224, powerCharge=1`，保存时间 `2026-12-16T10:11:06.5328944+08:00`。
-- 首次调用前先快照；`restore` 只恢复原始模式值，不尝试恢复无关设置。
-- 高性能模式写入前检查供电读数：原前端在 `powerChargeMode==2` 时拒绝切换到 `>2` 的档位，本工具同样拒绝。仅实测了原装电源在位 `powerCharge=1` 的路径。
-- `powerCharge` 数值是联想固件接口的原始读数；请保持原装电源连接使用超能/野兽档。快照是首次备份的基线；若之后主动在原 App 更改模式并希望以新状态为基线，可用管理员 CLI `backup` 更新。
-- 回滚不需要删除程序：点击界面恢复按钮，或管理员终端运行 `.\LegionMode.exe restore`。程序没有注册自启动、服务、计划任务或驱动。
+## Zero-Dependency Build & Preview
 
-## 文件
+No Visual Studio, MSBuild, NuGet, Node.js, or Python is required. The project compiles directly with the Windows x64 .NET Framework 4.x compiler (`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`, C# 5.0) and built-in WPF/WinForms/WMI framework assemblies:
 
-| 文件 | 用途 |
-| --- | --- |
-| `LegionModeGui.exe` | 正式 GUI，约 21 KB，winexe x64，管理员清单 |
-| `LegionMode.exe` | 正式 CLI，约 13 KB，exe x64 |
-| `LegionMode.cs` / `LegionModeGui.cs` / `LegionModeGui.manifest` | 可重建源码和清单 |
-| `build.cmd` / `build-smoke.cmd` | 编译正式版 / 仅测试用 GUI 冒烟变体 |
-| `VERIFICATION.md` | 实测读回、GUI 点击自检、回滚结果与未覆盖范围 |
-| `run-*.txt`, `launch-*.txt`, `gui-smoke-*.txt`, `elev_probe.txt` | 原始验证证据；诊断探针脚本不是使用入口 |
+| Script | Output | Notes |
+| --- | --- | --- |
+| `build.cmd` | `LegionMode.exe`, `LegionModeGui.exe` | Production x64 build (`/optimize+ /codepage:65001`); GUI embeds [`assets/legion-mode.ico`](./assets/legion-mode.ico) and [`LegionModeGui.manifest`](./LegionModeGui.manifest) (`requireAdministrator`, `PerMonitorV2`) |
+| `build-smoke.cmd` | `LegionModeGuiSmoke.exe` | Defines `GUI_SMOKE` for automated live-hardware UI click verification (`--smoke-log <path>`) |
+| `build-preview.cmd` | `tools\LegionModeGuiPreview.exe` | Defines `UI_PREVIEW` for offline state/theme rendering (`--preview-state`, `--theme`, `--screenshot`) and icon export (`--export-icon`) |
 
-## 已知边界
+Run the non-elevated build & visual QA check script:
 
-- 它替代的是**模式切换入口**，不是整个 Legion Zone 生态：灯效、OC、驱动更新、游戏库等未实现。
-- 没有修改或精简原 Legion Zone 本体，也未删除它的后台组件。如果原 App 启动卡顿，是因为其 UI/服务仍在运行；本工具让日常切模式不必再打开它。
-- 只在当前这一台实机上验证了 AC 在位和四个模式值；未断电池测试门控，未测不同 BIOS、机型、重负载下的风扇/功耗/温控效果。不同机型请先执行只读 `status`。
-- GUI 是普通 WinForms 桌面程序，不常驻托盘、不注册热键；每次打开都会按管理员清单触发 UAC。
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\verify-ui.ps1
+```
+
+---
+
+## Verification & Compatibility
+
+Full evidence and logs are recorded in [`VERIFICATION.md`](./VERIFICATION.md) and [`archive/v1/`](./archive/v1/).
+
+### Verified
+
+- **v1 Live Hardware (Elevated)**: Verified admin WMI readback (`224/224/1`), `SetSmartFanMode` `result-object=<absent>` handling, CLI transitions (`quiet=1`, `balanced=2`, `performance=3`, `restore=224`, plus idempotent no-write checks), and WinForms `GUI_SMOKE` end-to-end (`224 -> 2 -> 3 -> 224`).
+- **v2 Build, Isolation & Non-Elevated Safety**:
+  - `build.cmd`, `build-smoke.cmd`, and `build-preview.cmd` compile with **0 errors and 0 warnings**.
+  - Binary string check confirms `UI_PREVIEW`, `RunPreview`, and `ApplyPreviewScenario` are **absent** from formal `LegionModeGui.exe`, while `requireAdministrator` and `PerMonitorV2` manifest entries are embedded.
+  - Non-elevated `LegionMode.exe status` exits cleanly with code **`3`** and an administrator error message without touching firmware.
+  - All 11 preview state/theme combinations (`extreme` dark/light, `balanced` dark/light, `settings` dark/light, `error` dark, `mismatch` dark, `busy` dark, `power-gate` dark, `osd` dark) were rendered and visually inspected.
+
+### Pending Elevated Live-Hardware Confirmation by User
+
+Because v2 verification was executed strictly in a non-elevated environment without mutating live firmware, the following v2 runtime features are compile-verified and code-reviewed, and await elevated live-hardware confirmation on your machine:
+
+- Live `LegionModeGui.exe` / `LegionModeGuiSmoke.exe` WMI switching and Windows 11 Acrylic/Mica rendering across multi-DPI displays (`125%` / `150%` / `200%`).
+- `Fn+Q` / AC event reception via `HardwareEventMonitor` and live `OsdWindow` popup behavior.
+- Live sensor values from `LegionMode.exe telemetry` and hardware toggle behavior (`EnergyDrv` Conservation Mode, Fan Cooling, Overdrive, Win/Touchpad locks, Keyboard Backlight, G-Sync / iGPU badges) from `LegionMode.exe toggles` and the GUI.
+- Global hotkeys (`Ctrl+Alt+1~4`), tray popover anchoring, opt-in `AutoPowerRuleEnabled` AC/battery transitions, and manual No-UAC task launcher installation.
+- Physical battery-only (`PowerChargeMode == 2`) gating behavior on real hardware.
+
+---
+
+## Repository Structure
+
+```text
+├── LegionMode.exe              # Production CLI (x64)
+├── LegionModeGui.exe           # Production WPF Control Center (x64, requireAdministrator)
+├── LegionModeGui.manifest      # UAC requireAdministrator + PerMonitorV2 DPI manifest
+├── build.cmd                   # Production build script (CLI + GUI)
+├── build-smoke.cmd             # GUI_SMOKE test build script
+├── build-preview.cmd           # UI_PREVIEW offline preview build script
+├── src/
+│   ├── NativeInterop.cs        # DWM Acrylic/Mica, Win32 hotkeys, monitor DPI, EnergyDrv IOCTL
+│   ├── LegionCore.cs           # WMI client, mode whitelist, readback verifier, snapshot, logger, single-instance
+│   ├── LegionHardware.cs       # WMI event monitor, telemetry reader, quick toggles & badges
+│   ├── LegionSettings.cs       # settings.conf persistence & opt-in No-UAC task launcher
+│   ├── LegionModeCli.cs        # CLI entry point & exit code contract
+│   ├── ThemeEngine.cs          # Dark/Light/Auto palettes, typography & DWM backdrop helper
+│   ├── VectorIcons.cs          # 1.6px stroke vector glyphs & semantic status icons
+│   ├── AppIconFactory.cs       # Multi-resolution .ico & dynamic tray icon generator
+│   ├── MainWindow.cs           # WPF Control Center, mode cards, toggles, diagnostics & settings
+│   ├── OsdWindow.cs            # Click-through bottom-center glass OSD pill
+│   ├── TrayController.cs       # Tray NotifyIcon, context menu & popover positioning
+│   └── Program.cs              # Application bootstrap, single-instance wakeup & preview entry
+├── assets/legion-mode.ico      # Multi-resolution (16/24/32/48/256px) app icon
+├── tools/verify-ui.ps1         # Non-elevated build, isolation & preview verification script
+├── docs/                       # Curated Dark/Light/Settings/Error/OSD preview screenshots
+├── archive/v1/                 # v1 single-file source & initial live-hardware verification logs
+├── HANDOFF.md                  # Architecture & safety contract notes
+└── VERIFICATION.md             # Detailed verification log (v1 live + v2 build/preview QA)
+```
